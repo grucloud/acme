@@ -13,12 +13,13 @@ const escapeHtml = pipe([
   callProp("replaceAll", '"', "&quot;"),
 ]);
 
-const pct = ({ hit, found }) =>
+const pct = pipe([
   switchCase([
-    eq(found, 0),
+    eq(get("found"), 0),
     () => 100,
-    () => Math.round(((hit / found) * 10000)) / 100,
-  ])();
+    ({ hit, found }) => Math.round(((hit / found) * 10000)) / 100,
+  ]),
+]);
 
 const toneOf = switchCase([
   lt((value) => value, 80),
@@ -30,28 +31,30 @@ const toneOf = switchCase([
 
 const parseRecordLines = reduce(
   (acc, line) =>
-    switchCase([
-      () => line.startsWith("SF:"),
-      () => ({ ...acc, file: line.slice(3) }),
-      () => line.startsWith("DA:"),
-      () => {
-        const [ln, hits] = line.slice(3).split(",").map(Number);
-        return { ...acc, hits: { ...acc.hits, [ln]: hits } };
-      },
-      () => line.startsWith("LF:"),
-      () => ({ ...acc, lf: Number(line.slice(3)) }),
-      () => line.startsWith("LH:"),
-      () => ({ ...acc, lh: Number(line.slice(3)) }),
-      () => line.startsWith("FNF:"),
-      () => ({ ...acc, fnf: Number(line.slice(4)) }),
-      () => line.startsWith("FNH:"),
-      () => ({ ...acc, fnh: Number(line.slice(4)) }),
-      () => line.startsWith("BRF:"),
-      () => ({ ...acc, brf: Number(line.slice(4)) }),
-      () => line.startsWith("BRH:"),
-      () => ({ ...acc, brh: Number(line.slice(4)) }),
-      () => acc,
-    ])(),
+    pipe(line, [
+      switchCase([
+        callProp("startsWith", "SF:"),
+        () => ({ ...acc, file: line.slice(3) }),
+        callProp("startsWith", "DA:"),
+        () => {
+          const [ln, hits] = line.slice(3).split(",").map(Number);
+          return { ...acc, hits: { ...acc.hits, [ln]: hits } };
+        },
+        callProp("startsWith", "LF:"),
+        () => ({ ...acc, lf: Number(line.slice(3)) }),
+        callProp("startsWith", "LH:"),
+        () => ({ ...acc, lh: Number(line.slice(3)) }),
+        callProp("startsWith", "FNF:"),
+        () => ({ ...acc, fnf: Number(line.slice(4)) }),
+        callProp("startsWith", "FNH:"),
+        () => ({ ...acc, fnh: Number(line.slice(4)) }),
+        callProp("startsWith", "BRF:"),
+        () => ({ ...acc, brf: Number(line.slice(4)) }),
+        callProp("startsWith", "BRH:"),
+        () => ({ ...acc, brh: Number(line.slice(4)) }),
+        () => acc,
+      ]),
+    ]),
   { file: "", hits: {}, lf: 0, lh: 0, fnf: 0, fnh: 0, brf: 0, brh: 0 },
 );
 
@@ -97,8 +100,10 @@ const metricCell = ({ hit, found }) => {
 
 const renderFilePage = ({ rootDir, outDir }) => (record) =>
   pipe(
-    readFileSync(resolve(rootDir, record.file), "utf8").split("\n"),
+    resolve(rootDir, record.file),
     [
+      (filePath) => readFileSync(filePath, "utf8"),
+      callProp("split", "\n"),
       (lines) =>
         lines
           .map((line, idx) => {
@@ -180,8 +185,8 @@ const generateCoverageHtml = ({ rootDir = process.cwd() } = {}) =>
           parseLcov,
         ]),
       }),
-      tap(({ rootDir: dir, outDir, records }) => forEach(renderFilePage({ rootDir: dir, outDir }))(records)),
-      tap(({ outDir, packageName, records }) => renderIndexPage({ outDir, packageName })(records)),
+      tap(({ rootDir: dir, outDir, records }) => pipe(records, [forEach(renderFilePage({ rootDir: dir, outDir }))])),
+      tap(({ outDir, packageName, records }) => pipe(records, [renderIndexPage({ outDir, packageName })])),
       ({ outDir }) => resolve(outDir, "index.html"),
     ],
   );

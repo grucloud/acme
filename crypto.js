@@ -12,7 +12,7 @@ export const toBase64Url = (input) => Buffer.from(input).toString("base64url");
 const sha256 = (input) => createHash("sha256").update(input).digest();
 const sha256Base64Url = pipe([sha256, toBase64Url]);
 
-const privateKeyOf = (key) => get("privateKey", key)(key);
+const privateKeyOf = (key) => key?.privateKey ?? key;
 
 // Generates an ECDSA P-256 key pair suitable for an ACME account
 export const generateAccountKey = () => generateKeyPairSync("ec", { namedCurve: "P-256" });

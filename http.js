@@ -4,7 +4,7 @@ import identity from "rubico/x/identity.js";
 import isEmpty from "rubico/x/isEmpty.js";
 import { signJws } from "./crypto.js";
 
-const { and, assign, eq, get, gt, not, or, pipe, switchCase, tap, tryCatch } = rubico;
+const { all, and, assign, eq, get, gt, not, or, pick, pipe, switchCase, tap, tryCatch } = rubico;
 
 const BAD_NONCE_TYPE = "urn:ietf:params:acme:error:badNonce";
 
@@ -25,31 +25,26 @@ const parseBody = switchCase([
 
 const acmeErrorOf = ({ status, body }) =>
   Object.assign(
-    new Error(get("detail", `ACME request failed with status ${status}`)(body)),
+    new Error(body?.detail ?? `ACME request failed with status ${status}`),
     {
       status,
-      type: get("type")(body),
-      detail: get("detail")(body),
-      subproblems: get("subproblems")(body),
+      type: body?.type,
+      detail: body?.detail,
+      subproblems: body?.subproblems,
     },
   );
 
-const readResponse = (response) =>
-  pipe(
-    {
-      ok: response.ok,
-      status: response.status,
-      headers: headersOf(response),
-    },
-    [
-      assign({
-        contentType: pipe([get("headers"), get("content-type", "")]),
-        text: () => response.text(),
-      }),
-      assign({ body: parseBody }),
-      ({ ok, status, headers, body }) => ({ ok, status, headers, body }),
-    ],
-  );
+const readResponse = pipe([
+  all({
+    ok: get("ok"),
+    status: get("status"),
+    headers: headersOf,
+    text: callProp("text"),
+  }),
+  assign({ contentType: get("headers.content-type", "") }),
+  assign({ body: parseBody }),
+  pick(["ok", "status", "headers", "body"]),
+]);
 
 // Creates a stateful ACME HTTP transport backed by closures (no classes)
 export const createTransport = ({ directoryUrl, fetch = globalThis.fetch }) => {
@@ -86,9 +81,9 @@ export const createTransport = ({ directoryUrl, fetch = globalThis.fetch }) => {
       ]),
     ]);
 
-  const consumeCachedNonce = () => {
-    const cached = state.nonce;
-    state.nonce = "";
+  const consumeCachedNonce = (target) => {
+    const cached = target.nonce;
+    target.nonce = "";
     return cached;
   };
 
@@ -119,7 +114,8 @@ export const createTransport = ({ directoryUrl, fetch = globalThis.fetch }) => {
   ]);
 
   const getNonce = () =>
-    pipe(consumeCachedNonce(), [
+    pipe(state, [
+      consumeCachedNonce,
       switchCase([
         not(isEmpty),
         identity,

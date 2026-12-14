@@ -3,6 +3,7 @@ import rubico from "rubico";
 import callProp from "rubico/x/callProp.js";
 import find from "rubico/x/find.js";
 import identity from "rubico/x/identity.js";
+import isEmpty from "rubico/x/isEmpty.js";
 import isIn from "rubico/x/isIn.js";
 import {
   createCsr,
@@ -13,7 +14,7 @@ import {
 } from "./crypto.js";
 import { createTransport } from "./http.js";
 
-const { and, assign, eq, get, gt, map, pipe, switchCase, tap, tryCatch } = rubico;
+const { and, assign, eq, get, gt, map, not, pipe, switchCase, tap, tryCatch } = rubico;
 
 export const LETS_ENCRYPT_PRODUCTION = "https://acme-v02.api.letsencrypt.org/directory";
 export const LETS_ENCRYPT_STAGING = "https://acme-staging-v02.api.letsencrypt.org/directory";
@@ -37,17 +38,19 @@ const enrichAuthorization = (accountKey) =>
 
 const authzFailureOf = ({ authzUrl, body }) =>
   pipe(
-    find(get("error"))(get("challenges", [])(body)),
+    body,
     [
+      get("challenges", []),
+      find(get("error")),
       (errored) =>
         Object.assign(
           new Error(
-            get("error.detail")(errored) ??
+            errored?.error?.detail ??
               `ACME authorization ${authzUrl} ended with status "${body.status}".`,
           ),
           {
             authorization: body,
-            challengeError: get("error")(errored),
+            challengeError: errored?.error,
           },
         ),
     ],
@@ -56,7 +59,7 @@ const authzFailureOf = ({ authzUrl, body }) =>
 const orderFailureOf = ({ orderUrl, body }) =>
   Object.assign(
     new Error(
-      get("error.detail")(body) ??
+      body?.error?.detail ??
         `ACME order ${orderUrl} ended with status "${body.status}".`,
     ),
     { order: body },
@@ -66,28 +69,12 @@ const retryDelayMs = (defaultMs) =>
   pipe([
     get("retry-after", ""),
     callProp("trim"),
-    (raw) =>
-      pipe(Number(raw), [
-        switchCase([
-          and([() => raw.length > 0, Number.isFinite, gt(identity, 0)]),
-          (seconds) => seconds * 1000,
-          () => defaultMs,
-        ]),
-      ]),
+    switchCase([
+      and([not(isEmpty), pipe([Number, Number.isFinite]), pipe([Number, gt(identity, 0)])]),
+      (raw) => Number(raw) * 1000,
+      () => defaultMs,
+    ]),
   ]);
-
-const runSequential = (fn) => (items) =>
-  switchCase([
-    eq(get("length"), 0),
-    () => [],
-    (list) =>
-      pipe(fn(list[0]), [
-        (first) =>
-          pipe(runSequential(fn)(list.slice(1)), [
-            (rest) => [first, ...rest],
-          ]),
-      ]),
-  ])(items);
 
 // Creates an RFC 8555 ACME v2 client without classes
 export const createAcmeClient = ({
@@ -118,7 +105,7 @@ export const createAcmeClient = ({
               ...(existingOnly ? { onlyReturnExisting: true } : {}),
             },
           }),
-        ({ headers, body }) => ({ url: get("location")(headers), account: body }),
+        ({ headers, body }) => ({ url: headers.location, account: body }),
       ],
     );
 
@@ -133,12 +120,12 @@ export const createAcmeClient = ({
             accountKey: key,
             accountUrl: kid,
             payload: {
-              identifiers: map((value) => ({ type: "dns", value }))(list),
+              identifiers: pipe(list, [map((value) => ({ type: "dns", value }))]),
               ...(start ? { notBefore: start } : {}),
               ...(end ? { notAfter: end } : {}),
             },
           }),
-        ({ headers, body }) => ({ url: get("location")(headers), order: body }),
+        ({ headers, body }) => ({ url: headers.location, order: body }),
       ],
     );
 
@@ -156,8 +143,11 @@ export const createAcmeClient = ({
 
   const getAuthorizations = ({ accountKey, accountUrl, order }) =>
     pipe(
-      get("authorizations", [])(order),
-      [map((authzUrl) => getAuthorization({ accountKey, accountUrl, authzUrl }))],
+      order,
+      [
+        get("authorizations", []),
+        map((authzUrl) => getAuthorization({ accountKey, accountUrl, authzUrl })),
+      ],
     );
 
   const triggerChallenge = ({ accountKey, accountUrl, challengeUrl }) =>
@@ -177,11 +167,12 @@ export const createAcmeClient = ({
           pipe([get("body"), onTerminal, (error) => Promise.reject(error)]),
           eq(attemptsLeft, 1),
           () => Promise.reject(new Error("ACME polling timed out waiting for valid status.")),
-          ({ headers }) =>
-            pipe(retryDelayMs(pollIntervalMs)(headers), [
-              delay,
-              () => pollResource({ load, isTerminal, onTerminal, attemptsLeft: attemptsLeft - 1 }),
-            ]),
+          pipe([
+            get("headers"),
+            retryDelayMs(pollIntervalMs),
+            delay,
+            () => pollResource({ load, isTerminal, onTerminal, attemptsLeft: attemptsLeft - 1 }),
+          ]),
         ]),
       ],
     );
@@ -242,19 +233,18 @@ export const createAcmeClient = ({
       challengeInfo,
       [
         tap((info) => onChallenge?.(info)),
-        (info) =>
-          tryCatch(
-            pipe([
-              () => triggerChallenge({ accountKey, accountUrl, challengeUrl: info.challenge.url }),
-              () => pollAuthorization({ accountKey, accountUrl, authzUrl }),
-              tap(() => onChallengeCleanup?.(info)),
+        tryCatch(
+          pipe([
+            (info) => triggerChallenge({ accountKey, accountUrl, challengeUrl: info.challenge.url }),
+            () => pollAuthorization({ accountKey, accountUrl, authzUrl }),
+            tap(() => onChallengeCleanup?.(challengeInfo)),
+          ]),
+          (error, info) =>
+            pipe(info, [
+              tryCatch((item) => Promise.resolve(onChallengeCleanup?.(item)), () => undefined),
+              () => Promise.reject(error),
             ]),
-            (error) =>
-              pipe(info, [
-                tryCatch((item) => Promise.resolve(onChallengeCleanup?.(item)), () => undefined),
-                () => Promise.reject(error),
-              ]),
-          )(info),
+        ),
       ],
     );
 
@@ -264,8 +254,10 @@ export const createAcmeClient = ({
       identity,
       (authz) =>
         pipe(
-          find(eq(get("type"), challengeType))(get("challenges", [])(authz)),
+          authz,
           [
+            get("challenges", []),
+            find(eq(get("type"), challengeType)),
             switchCase([
               Boolean,
               (challenge) =>
@@ -276,7 +268,7 @@ export const createAcmeClient = ({
                   onChallenge,
                   onChallengeCleanup,
                   challengeInfo: {
-                    domain: get("identifier.value")(authz),
+                    domain: authz.identifier?.value,
                     authz,
                     challenge,
                     token: challenge.token,
@@ -286,7 +278,7 @@ export const createAcmeClient = ({
                 }),
               () =>
                 Promise.reject(
-                  new Error(`No ${challengeType} challenge offered for ${get("identifier.value")(authz)}.`),
+                  new Error(`No ${challengeType} challenge offered for ${authz.identifier?.value}.`),
                 ),
             ]),
           ],
@@ -320,8 +312,9 @@ export const createAcmeClient = ({
         assign({
           authorizations: ({ accountKey: key, accountUrl: kid, createdOrder }) =>
             pipe(
-              get("order.authorizations", [])(createdOrder),
+              createdOrder,
               [
+                get("order.authorizations", []),
                 map((authzUrl) =>
                   pipe(getAuthorization({ accountKey: key, accountUrl: kid, authzUrl }), [
                     assign({ _url: () => authzUrl }),
@@ -330,15 +323,20 @@ export const createAcmeClient = ({
             ),
         }),
         tap(({ accountKey: key, accountUrl: kid, authorizations, challengeType: type, onChallenge: setup, onChallengeCleanup: cleanup }) =>
-          runSequential(
-            solveAuthorization({
-              accountKey: key,
-              accountUrl: kid,
-              challengeType: type,
-              onChallenge: setup,
-              onChallengeCleanup: cleanup,
-            }),
-          )(authorizations)),
+          pipe(
+            authorizations,
+            [
+              map.series(
+                solveAuthorization({
+                  accountKey: key,
+                  accountUrl: kid,
+                  challengeType: type,
+                  onChallenge: setup,
+                  onChallengeCleanup: cleanup,
+                }),
+              ),
+            ],
+          )),
         assign({
           csr: ({ domains: list, domainKey: key }) => createCsr({ domains: list, domainKey: key }),
         }),
