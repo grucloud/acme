@@ -70,6 +70,11 @@ export const validateUrl = ({ allowedOrigin, allowInsecureHttp = false } = {}) =
 
 const headersOf = pipe([get("headers"), Object.fromEntries]);
 
+const cancelReader = tryCatch(
+  (reader) => reader.cancel(),
+  () => undefined,
+);
+
 const readChunks = ({ reader, maxBytes, chunks = [], total = 0 }) =>
   pipe(
     reader.read(),
@@ -83,8 +88,8 @@ const readChunks = ({ reader, maxBytes, chunks = [], total = 0 }) =>
             switchCase([
               pipe([get("nextTotal"), gt(identity, maxBytes)]),
               () =>
-                pipe(reader.cancel(), [
-                  tryCatch(identity, () => undefined),
+                pipe(reader, [
+                  cancelReader,
                   () => reject(new Error(`ACME response body exceeds maximum size of ${maxBytes} bytes.`)),
                 ]),
               ({ buf, nextTotal }) =>
@@ -103,8 +108,8 @@ const readStreamLimit = (maxBytes) => (stream) =>
         tryCatch(
           () => readChunks({ reader, maxBytes }),
           (error) =>
-            pipe(Promise.resolve(reader.cancel()), [
-              tryCatch(identity, () => undefined),
+            pipe(reader, [
+              cancelReader,
               () => reject(error),
             ]),
         )(reader),

@@ -308,3 +308,9 @@ test("createCsr rejects IPv4 literals, single-label hosts, and single-label wild
     await assert.rejects(() => createCsr({ domains: [invalid], domainKey: key }), /domain/i);
   }
 });
+
+test("generateDomainKey and publicJwkOf reject unsupported key types and curves", () => {
+  assert.throws(() => generateDomainKey({ type: "ed25519" }), /Unsupported key type/);
+  assert.throws(() => generateDomainKey({ type: "ec", namedCurve: "secp256k1" }), /Unsupported EC curve/);
+  assert.throws(() => publicJwkOf(generateKeyPairSync("ed25519")), /Unsupported JWK key type/);
+});

@@ -129,13 +129,12 @@ const buildClient = ({
   allowedOrigin,
   allowInsecureHttp = false,
 }) => (directory) => {
-  const effectiveOrigin = allowedOrigin ?? originOf(directory?.newNonce);
   const { signedPost } = createTransport({
     directory,
     fetch,
     timeoutMs,
     maxResponseBytes,
-    allowedOrigin: effectiveOrigin,
+    allowedOrigin,
     allowInsecureHttp,
   });
 
@@ -160,7 +159,7 @@ const buildClient = ({
         signedPost,
         resolveLocation({
           baseUrl: directory.newAccount,
-          allowedOrigin: effectiveOrigin,
+          allowedOrigin,
           allowInsecureHttp,
         }),
         ({ resolvedUrl, body }) => ({ url: resolvedUrl, account: body }),
@@ -185,7 +184,7 @@ const buildClient = ({
         signedPost,
         resolveLocation({
           baseUrl: directory.newOrder,
-          allowedOrigin: effectiveOrigin,
+          allowedOrigin,
           allowInsecureHttp,
         }),
         ({ resolvedUrl, body }) => ({ url: resolvedUrl, order: body }),
@@ -529,16 +528,13 @@ export const createAcmeClient = ({
         identity,
         () => reject(new Error("Invalid ACME directory: missing valid newNonce URL.")),
       ]),
-      tap((resolvedDirectory) =>
-        pipe(resolvedDirectory.newNonce, [
-          validateUrl({
-            allowedOrigin: directory
-              ? originOf(resolvedDirectory.newNonce)
-              : originOf(directoryUrl) ?? originOf(resolvedDirectory.newNonce),
-            allowInsecureHttp,
-          }),
-        ])),
-      (resolvedDirectory) =>
+      (resolvedDirectory) => ({
+        resolvedDirectory,
+        allowedOrigin: directory ? originOf(resolvedDirectory.newNonce) : originOf(directoryUrl),
+      }),
+      tap(({ resolvedDirectory, allowedOrigin }) =>
+        pipe(resolvedDirectory.newNonce, [validateUrl({ allowedOrigin, allowInsecureHttp })])),
+      ({ resolvedDirectory, allowedOrigin }) =>
         buildClient({
           fetch,
           pollIntervalMs,
@@ -546,9 +542,7 @@ export const createAcmeClient = ({
           timeoutMs,
           maxRetryDelayMs,
           maxResponseBytes,
-          allowedOrigin: directory
-            ? originOf(resolvedDirectory.newNonce)
-            : originOf(directoryUrl) ?? originOf(resolvedDirectory.newNonce),
+          allowedOrigin,
           allowInsecureHttp,
         })(resolvedDirectory),
     ],

@@ -37,6 +37,10 @@ async function startMockAcme(
     overrideCertificateContentType,
     omitCertificateUrl = false,
     invalidatePriorNoncesOnBadNonce = false,
+    failOrderOnPoll = false,
+    failOrderWithoutDetail = false,
+    omitFinalizeOnOrderPoll = false,
+    immediateValidOrder = false,
   } = {},
 ) {
   let nonceSeq = 0;
@@ -190,11 +194,18 @@ async function startMockAcme(
         return authzUrl;
       });
       const order = {
-        status: "pending",
+        status: immediateValidOrder ? "valid" : "pending",
         identifiers: payload.identifiers,
         authorizations: authzUrls,
         finalize: overrideFinalizeUrl ?? `${orderUrl}/finalize`,
+        ...(immediateValidOrder ? { certificate: `${baseUrl}/cert/${id}` } : {}),
       };
+      if (immediateValidOrder) {
+        certificates.set(
+          `${baseUrl}/cert/${id}`,
+          `-----BEGIN CERTIFICATE-----\n${Buffer.from("pre-valid-cert").toString("base64")}\n-----END CERTIFICATE-----\n`,
+        );
+      }
       orders.set(orderUrl, { order, polls: 0, readyPolls: 0, finalized: false, certUrl: `${baseUrl}/cert/${id}` });
       const locationValue = overrideOrderLocation ?? orderUrl;
       const extraHeaders = omitLocationOn.includes("/new-order") ? {} : { Location: locationValue };
@@ -228,7 +239,8 @@ async function startMockAcme(
         }
       }
       const headerValue = typeof retryAfterHeader === "function" ? retryAfterHeader() : retryAfterHeader;
-      sendJson(res, 200, entry.authz, { "Retry-After": headerValue });
+      const pollHeaders = headerValue === "" ? {} : { "Retry-After": headerValue };
+      sendJson(res, 200, entry.authz, pollHeaders);
       return;
     }
 
@@ -272,19 +284,30 @@ async function startMockAcme(
       } else if (entry.order.status === "processing") {
         entry.polls += 1;
         if (entry.polls >= 1) {
-          entry.order.status = "valid";
-          if (!omitCertificateUrl) {
-            entry.order.certificate = entry.certUrl;
+          if (failOrderOnPoll) {
+            entry.order.status = "invalid";
+            if (!failOrderWithoutDetail) {
+              entry.order.error = { type: "urn:ietf:params:acme:error:serverInternal", detail: "CA issuance failed" };
+            }
+          } else {
+            entry.order.status = "valid";
+            if (!omitCertificateUrl) {
+              entry.order.certificate = entry.certUrl;
+            }
+            certificates.set(
+              entry.certUrl,
+              overrideCertificateBody ??
+                `-----BEGIN CERTIFICATE-----\n${Buffer.from(`cert-for-${entry.order.identifiers.map((i) => i.value).join(",")}`).toString("base64")}\n-----END CERTIFICATE-----\n`,
+            );
           }
-          certificates.set(
-            entry.certUrl,
-            overrideCertificateBody ??
-              `-----BEGIN CERTIFICATE-----\n${Buffer.from(`cert-for-${entry.order.identifiers.map((i) => i.value).join(",")}`).toString("base64")}\n-----END CERTIFICATE-----\n`,
-          );
         }
       }
+      const orderResponse = omitFinalizeOnOrderPoll
+        ? { ...entry.order, finalize: undefined }
+        : entry.order;
       const headerValue = typeof retryAfterHeader === "function" ? retryAfterHeader() : retryAfterHeader;
-      sendJson(res, 200, entry.order, { "Retry-After": headerValue });
+      const pollHeaders = headerValue === "" ? {} : { "Retry-After": headerValue };
+      sendJson(res, 200, orderResponse, pollHeaders);
       return;
     }
 
@@ -943,4 +966,129 @@ test("badNonce retry uses freshest Replay-Nonce instead of burning stale pooled 
   });
   assert.equal(fetched.status, "pending");
   assert.equal(orderPollAttempts, 2);
+});
+
+test("covers createAccount/createOrder optional fields, pre-valid orders, missing challenge type, cleanup errors, invalid orders, and Retry-After fallbacks", async (context) => {
+  const accountKey = generateAccountKey();
+
+  // 1. Pre-valid order + pre-valid authz + onlyReturnExisting + notBefore/notAfter + revoke without reason
+  const { directoryUrl: validDir, revocations } = await startMockAcme(context, {
+    initialAuthzStatus: "valid",
+    immediateValidOrder: true,
+  });
+  const dirObj = await (await globalThis.fetch(validDir)).json();
+  const directClient = await createAcmeClient({ directory: dirObj, pollIntervalMs: 1 });
+  const { url: accountUrl } = await directClient.createAccount({
+    accountKey,
+    onlyReturnExisting: true,
+  });
+  const { order: datedOrder } = await directClient.createOrder({
+    accountKey,
+    accountUrl,
+    domains: ["dated.example"],
+    notBefore: "2026-01-01T00:00:00Z",
+    notAfter: "2026-06-01T00:00:00Z",
+  });
+  assert.equal(datedOrder.status, "valid");
+
+  const preValidResult = await directClient.obtainCertificate({
+    accountKey,
+    accountUrl,
+    domains: ["prevalid.example"],
+  });
+  assert.equal(preValidResult.order.status, "valid");
+
+  const revokeNoReason = await directClient.revokeCertificate({
+    accountKey,
+    accountUrl,
+    certificatePem: preValidResult.certificate,
+  });
+  assert.equal(revokeNoReason.status, 200);
+  assert.equal(revocations[0].reason, undefined);
+
+  // 2. Missing challengeType + cleanup throwing on failure + empty Retry-After + readyOrder without finalize
+  const { directoryUrl: stdDir } = await startMockAcme(context, {
+    pollsBeforeValid: 2,
+    retryAfterHeader: "",
+    omitFinalizeOnOrderPoll: true,
+  });
+  const stdClient = await createAcmeClient({ directoryUrl: stdDir, pollIntervalMs: 1 });
+  const { url: stdAcct } = await stdClient.createAccount({ accountKey });
+  await assert.rejects(
+    () =>
+      stdClient.obtainCertificate({
+        accountKey,
+        accountUrl: stdAcct,
+        domains: ["noalpn.example"],
+        challengeType: "tls-alpn-01",
+      }),
+    /No tls-alpn-01 challenge offered/,
+  );
+
+  await assert.rejects(
+    () =>
+      stdClient.obtainCertificate({
+        accountKey,
+        accountUrl: stdAcct,
+        domains: ["cleanupboom.example"],
+        onChallenge: () => Promise.reject(new Error("setup failed")),
+        onChallengeCleanup: () => Promise.reject(new Error("cleanup also failed")),
+      }),
+    /setup failed/,
+  );
+
+  // Exercise empty Retry-After fallback (retryAfterHeader: undefined)
+  const okWithEmptyRetryAfter = await stdClient.obtainCertificate({
+    accountKey,
+    accountUrl: stdAcct,
+    domains: ["emptyretry.example"],
+    onChallenge: () => {},
+  });
+  assert.equal(okWithEmptyRetryAfter.order.status, "valid");
+
+  // 3. Unparseable Retry-After + order transitions to invalid during pollOrder
+  const { directoryUrl: failOrderDir } = await startMockAcme(context, {
+    pollsBeforeValid: 2,
+    retryAfterHeader: "not-a-valid-date-or-number",
+    failOrderOnPoll: true,
+  });
+  const failOrderClient = await createAcmeClient({ directoryUrl: failOrderDir, pollIntervalMs: 1 });
+  const { url: failAcct } = await failOrderClient.createAccount({ accountKey });
+  await assert.rejects(
+    () =>
+      failOrderClient.obtainCertificate({
+        accountKey,
+        accountUrl: failAcct,
+        domains: ["orderfail.example"],
+        onChallenge: () => {},
+      }),
+    /CA issuance failed/,
+  );
+
+  const { directoryUrl: failOrderNoDetailDir } = await startMockAcme(context, {
+    failOrderOnPoll: true,
+    failOrderWithoutDetail: true,
+  });
+  const failNoDetailClient = await createAcmeClient({ directoryUrl: failOrderNoDetailDir, pollIntervalMs: 1 });
+  const { url: failAcct2 } = await failNoDetailClient.createAccount({ accountKey });
+  await assert.rejects(
+    () =>
+      failNoDetailClient.obtainCertificate({
+        accountKey,
+        accountUrl: failAcct2,
+        domains: ["orderfail2.example"],
+        onChallenge: () => {},
+      }),
+    /ended with status "invalid"/,
+  );
+
+  // 4. Malformed Location header
+  const { directoryUrl: badLocDir } = await startMockAcme(context, {
+    overrideAccountLocation: "http://[::1",
+  });
+  const badLocClient = await createAcmeClient({ directoryUrl: badLocDir, pollIntervalMs: 1 });
+  await assert.rejects(
+    () => badLocClient.createAccount({ accountKey }),
+    /Invalid Location header/,
+  );
 });
