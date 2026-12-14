@@ -66,29 +66,28 @@ const jwsSignBytes = switchCase([
 // Signs a flattened JSON Web Signature request body (RFC 8555 §6.2)
 export const signJws = ({ payload, url, nonce, accountKey, accountUrl }) =>
   pipe(
-    {
-      key: privateKeyOf(accountKey),
-      payload,
-      url,
-      nonce,
-      accountUrl,
-    },
+    accountKey,
     [
+      privateKeyOf,
+      (key) => ({ key }),
       assign({ alg: pipe([get("key"), jwsAlgOf]) }),
       assign({
         protectedHeader: switchCase([
-          get("accountUrl"),
-          ({ alg, nonce: n, url: u, accountUrl: kid }) => ({ alg, nonce: n, url: u, kid }),
-          ({ alg, nonce: n, url: u, key }) => ({ alg, nonce: n, url: u, jwk: publicJwkOf(key) }),
+          () => Boolean(accountUrl),
+          ({ alg }) => ({ alg, nonce, url, kid: accountUrl }),
+          ({ alg, key }) => ({ alg, nonce, url, jwk: publicJwkOf(key) }),
         ]),
       }),
       assign({
         protectedB64: pipe([get("protectedHeader"), JSON.stringify, toBase64Url]),
-        payloadB64: switchCase([
-          eq(get("payload"), ""),
-          () => "",
-          pipe([get("payload"), JSON.stringify, toBase64Url]),
-        ]),
+        payloadB64: () =>
+          pipe(payload, [
+            switchCase([
+              eq(identity, ""),
+              () => "",
+              pipe([JSON.stringify, toBase64Url]),
+            ]),
+          ]),
       }),
       assign({
         signature: pipe([
@@ -180,21 +179,21 @@ const spkiOf = pipe([createPublicKey, callProp("export", { type: "spki", format:
 // Creates a PKCS#10 CSR with Subject CN and SAN dNSName extensions
 export const createCsr = ({ domains, domainKey }) =>
   pipe(
-    { domains, key: privateKeyOf(domainKey) },
+    domains,
     [
       switchCase([
-        gt(pipe([get("domains"), size]), 0),
-        identity,
+        gt(size, 0),
+        () => privateKeyOf(domainKey),
         () => Promise.reject(new Error("At least one domain is required to create a CSR.")),
       ]),
-      assign({
-        infoDer: ({ domains: list, key }) =>
-          derSequence([
-            derZeroInteger,
-            subjectOf(list[0]),
-            spkiOf(key),
-            sanExtensionOf(list),
-          ]),
+      (key) => ({
+        key,
+        infoDer: derSequence([
+          derZeroInteger,
+          subjectOf(domains[0]),
+          spkiOf(key),
+          sanExtensionOf(domains),
+        ]),
       }),
       assign({
         der: ({ infoDer, key }) =>

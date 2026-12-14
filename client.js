@@ -284,83 +284,68 @@ const buildClient = ({
     accountKey,
     accountUrl,
     domains,
-    domainKey,
+    domainKey = generateDomainKey(),
     challengeType = "http-01",
     onChallenge,
     onChallengeCleanup,
   }) =>
     pipe(
-      {
-        accountKey,
-        accountUrl,
-        domains,
-        domainKey: domainKey ?? generateDomainKey(),
-        challengeType,
-        onChallenge,
-        onChallengeCleanup,
-      },
+      { domains, domainKey },
       [
-        assign({ createdOrder: createOrder }),
+        assign({ createdOrder: () => createOrder({ accountKey, accountUrl, domains }) }),
         assign({
-          authorizations: ({ accountKey: key, accountUrl: kid, createdOrder }) =>
-            pipe(
-              createdOrder,
-              [
-                get("order.authorizations", []),
-                map((authzUrl) =>
-                  pipe(authzUrl, [
-                    fetchAuthz({ accountKey: key, accountUrl: kid }),
-                    assign({ _url: () => authzUrl }),
-                  ])),
-              ],
-            ),
+          authorizations: pipe([
+            get("createdOrder.order.authorizations", []),
+            map((authzUrl) =>
+              pipe(authzUrl, [
+                fetchAuthz({ accountKey, accountUrl }),
+                assign({ _url: () => authzUrl }),
+              ])),
+          ]),
         }),
-        tap(({ accountKey: key, accountUrl: kid, authorizations, challengeType: type, onChallenge: setup, onChallengeCleanup: cleanup }) =>
-          pipe(
-            authorizations,
-            [
-              map.series(
-                solveAuthorization({
-                  accountKey: key,
-                  accountUrl: kid,
-                  challengeType: type,
-                  onChallenge: setup,
-                  onChallengeCleanup: cleanup,
-                }),
-              ),
-            ],
-          )),
+        tap(pipe([
+          get("authorizations"),
+          map.series(
+            solveAuthorization({
+              accountKey,
+              accountUrl,
+              challengeType,
+              onChallenge,
+              onChallengeCleanup,
+            }),
+          ),
+        ])),
         assign({ csr: createCsr }),
         assign({
-          finalized: ({ accountKey: key, accountUrl: kid, createdOrder, csr }) =>
+          finalized: ({ createdOrder, csr }) =>
             finalizeOrder({
-              accountKey: key,
-              accountUrl: kid,
+              accountKey,
+              accountUrl,
               finalizeUrl: createdOrder.order.finalize,
               csr: csr.base64url,
             }),
         }),
         assign({
-          validOrder: ({ accountKey: key, accountUrl: kid, createdOrder, finalized }) =>
+          validOrder: ({ createdOrder, finalized }) =>
             pipe(finalized, [
               switchCase([
                 eq(get("status"), "valid"),
                 identity,
-                () => pollOrder({ accountKey: key, accountUrl: kid, orderUrl: createdOrder.url }),
+                () => pollOrder({ accountKey, accountUrl, orderUrl: createdOrder.url }),
               ]),
             ]),
         }),
         assign({
-          certificate: ({ accountKey: key, accountUrl: kid, validOrder }) =>
+          certificate: ({ validOrder }) =>
             downloadCertificate({
-              accountKey: key,
-              accountUrl: kid,
+              accountKey,
+              accountUrl,
               certificateUrl: validOrder.certificate,
             }),
         }),
-        ({ certificate, domainKey: key, validOrder, csr }) => ({
+        ({ certificate, validOrder, csr }) => ({
           certificate,
-          domainKey: key,
+          domainKey,
           order: validOrder,
           csr,
         }),

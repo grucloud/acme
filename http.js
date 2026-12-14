@@ -102,55 +102,44 @@ export const createTransport = ({ directory, fetch = globalThis.fetch }) => {
       ],
     );
 
-  const getNonce = () =>
-    pipe(state, [
-      consumeCachedNonce,
-      switchCase([
-        not(isEmpty),
-        identity,
-        fetchFreshNonce,
-      ]),
-    ]);
+  const getNonce = pipe([
+    consumeCachedNonce,
+    switchCase([
+      not(isEmpty),
+      identity,
+      fetchFreshNonce,
+    ]),
+  ]);
 
   const signedPost = ({ url, payload, accountKey, accountUrl, accept = "application/json", retries = 1 }) =>
     pipe(
-      { url, payload, accountKey, accountUrl, accept, retries },
+      state,
       [
-        assign({ nonce: getNonce }),
-        assign({ jws: signJws }),
-        assign({
-          response: ({ url: targetUrl, accept: acceptHeader, jws }) =>
-            fetch(targetUrl, {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/jose+json",
-                Accept: acceptHeader,
-              },
-              body: JSON.stringify(jws),
-            }),
-        }),
-        assign({ result: pipe([get("response"), readResponse]) }),
-        tap(pipe([get("result.headers"), saveNonce])),
+        getNonce,
+        (nonce) => signJws({ payload, url, nonce, accountKey, accountUrl }),
+        (jws) =>
+          fetch(url, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/jose+json",
+              Accept: accept,
+            },
+            body: JSON.stringify(jws),
+          }),
+        readResponse,
+        tap(pipe([get("headers"), saveNonce])),
         switchCase([
-          get("result.ok"),
-          pipe([get("result"), pick(["status", "headers", "body"])]),
+          get("ok"),
+          pick(["status", "headers", "body"]),
           and([
-            eq(get("result.body.type"), BAD_NONCE_TYPE),
-            gt(get("retries"), 0),
+            eq(get("body.type"), BAD_NONCE_TYPE),
+            gt(retries, 0),
           ]),
-          ({ url: targetUrl, payload: data, accountKey: key, accountUrl: kid, accept: acceptHeader, retries: left }) =>
-            signedPost({
-              url: targetUrl,
-              payload: data,
-              accountKey: key,
-              accountUrl: kid,
-              accept: acceptHeader,
-              retries: left - 1,
-            }),
-          pipe([get("result"), acmeErrorOf, reject]),
+          () => signedPost({ url, payload, accountKey, accountUrl, accept, retries: retries - 1 }),
+          pipe([acmeErrorOf, reject]),
         ]),
       ],
     );
 
-  return { getNonce, signedPost };
+  return { getNonce: () => getNonce(state), signedPost };
 };
