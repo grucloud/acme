@@ -1,0 +1,22 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      rubico:
+        specifier: 2.24.0
+        version: 2.24.0
+
+packages:
+
+  rubico@2.24.0:
+    resolution: {integrity: sha512-/fkOPXjJqzU3yOy3daBYAZfoTLCIoqlPmFM4KHMLkdaQ/n2c32f5/+h6RATlcajazj4BNavw6WzxsLXLYKrp4g==}
+
+snapshots:
+
+  rubico@2.24.0: {}
