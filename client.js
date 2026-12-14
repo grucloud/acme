@@ -14,7 +14,7 @@ import {
 } from "./crypto.js";
 import { createTransport, fetchDirectory } from "./http.js";
 
-const { and, assign, eq, get, gt, map, not, pipe, switchCase, tap, tryCatch } = rubico;
+const { and, assign, eq, get, gt, map, not, pick, pipe, switchCase, tap, tryCatch } = rubico;
 
 export const LETS_ENCRYPT_PRODUCTION = "https://acme-v02.api.letsencrypt.org/directory";
 export const LETS_ENCRYPT_STAGING = "https://acme-staging-v02.api.letsencrypt.org/directory";
@@ -36,7 +36,9 @@ const enrichAuthorization = (accountKey) =>
     challenges: pipe([get("challenges", []), map(enrichChallenge(accountKey))]),
   });
 
-const authzFailureOf = ({ authzUrl, body }) =>
+const reject = (error) => Promise.reject(error);
+
+const authzFailureOf = (authzUrl) => (body) =>
   pipe(
     body,
     [
@@ -56,7 +58,7 @@ const authzFailureOf = ({ authzUrl, body }) =>
     ],
   );
 
-const orderFailureOf = ({ orderUrl, body }) =>
+const orderFailureOf = (orderUrl) => (body) =>
   Object.assign(
     new Error(
       body?.error?.detail ??
@@ -78,11 +80,10 @@ const retryDelayMs = (defaultMs) =>
 
 // Builds an RFC 8555 ACME v2 client from a resolved directory (no classes)
 const buildClient = ({
-  directory,
   fetch = globalThis.fetch,
   pollIntervalMs = 1000,
   maxPollAttempts = 30,
-}) => {
+}) => (directory) => {
   const { signedPost } = createTransport({ directory, fetch });
 
   const createAccount = ({
@@ -92,7 +93,7 @@ const buildClient = ({
     onlyReturnExisting = false,
   }) =>
     pipe(
-      signedPost({
+      {
         url: directory.newAccount,
         accountKey,
         payload: {
@@ -100,13 +101,13 @@ const buildClient = ({
           termsOfServiceAgreed,
           ...(onlyReturnExisting ? { onlyReturnExisting: true } : {}),
         },
-      }),
-      [({ headers, body }) => ({ url: headers.location, account: body })],
+      },
+      [signedPost, ({ headers, body }) => ({ url: headers.location, account: body })],
     );
 
   const createOrder = ({ accountKey, accountUrl, domains, notBefore, notAfter }) =>
     pipe(
-      signedPost({
+      {
         url: directory.newOrder,
         accountKey,
         accountUrl,
@@ -115,53 +116,57 @@ const buildClient = ({
           ...(notBefore ? { notBefore } : {}),
           ...(notAfter ? { notAfter } : {}),
         },
-      }),
-      [({ headers, body }) => ({ url: headers.location, order: body })],
+      },
+      [signedPost, ({ headers, body }) => ({ url: headers.location, order: body })],
     );
 
   const getOrder = ({ accountKey, accountUrl, orderUrl }) =>
     pipe(
-      signedPost({ url: orderUrl, payload: "", accountKey, accountUrl }),
-      [get("body")],
+      { url: orderUrl, payload: "", accountKey, accountUrl },
+      [signedPost, get("body")],
     );
 
   const getAuthorization = ({ accountKey, accountUrl, authzUrl }) =>
     pipe(
-      signedPost({ url: authzUrl, payload: "", accountKey, accountUrl }),
-      [get("body"), enrichAuthorization(accountKey)],
+      { url: authzUrl, payload: "", accountKey, accountUrl },
+      [signedPost, get("body"), enrichAuthorization(accountKey)],
     );
+
+  const fetchAuthz = ({ accountKey, accountUrl }) => (authzUrl) =>
+    getAuthorization({ accountKey, accountUrl, authzUrl });
 
   const getAuthorizations = ({ accountKey, accountUrl, order }) =>
     pipe(
       order,
       [
         get("authorizations", []),
-        map((authzUrl) => getAuthorization({ accountKey, accountUrl, authzUrl })),
+        map(fetchAuthz({ accountKey, accountUrl })),
       ],
     );
 
   const triggerChallenge = ({ accountKey, accountUrl, challengeUrl }) =>
     pipe(
-      signedPost({ url: challengeUrl, payload: {}, accountKey, accountUrl }),
-      [get("body")],
+      { url: challengeUrl, payload: {}, accountKey, accountUrl },
+      [signedPost, get("body")],
     );
 
-  const pollResource = ({ load, isTerminal, onTerminal, attemptsLeft = maxPollAttempts }) =>
+  const pollResource = ({ request, isTerminal, onTerminal, attemptsLeft = maxPollAttempts }) =>
     pipe(
-      load(),
+      request,
       [
+        signedPost,
         switchCase([
           eq(get("body.status"), "valid"),
           get("body"),
           pipe([get("body.status"), isTerminal]),
-          pipe([get("body"), onTerminal, (error) => Promise.reject(error)]),
+          pipe([get("body"), onTerminal, reject]),
           eq(attemptsLeft, 1),
-          () => Promise.reject(new Error("ACME polling timed out waiting for valid status.")),
+          () => reject(new Error("ACME polling timed out waiting for valid status.")),
           pipe([
             get("headers"),
             retryDelayMs(pollIntervalMs),
             delay,
-            () => pollResource({ load, isTerminal, onTerminal, attemptsLeft: attemptsLeft - 1 }),
+            () => pollResource({ request, isTerminal, onTerminal, attemptsLeft: attemptsLeft - 1 }),
           ]),
         ]),
       ],
@@ -169,39 +174,39 @@ const buildClient = ({
 
   const pollAuthorization = ({ accountKey, accountUrl, authzUrl }) =>
     pollResource({
-      load: () => signedPost({ url: authzUrl, payload: "", accountKey, accountUrl }),
+      request: { url: authzUrl, payload: "", accountKey, accountUrl },
       isTerminal: isTerminalAuthzStatus,
-      onTerminal: (body) => authzFailureOf({ authzUrl, body }),
+      onTerminal: authzFailureOf(authzUrl),
     });
 
   const finalizeOrder = ({ accountKey, accountUrl, finalizeUrl, csr }) =>
     pipe(
-      signedPost({ url: finalizeUrl, payload: { csr }, accountKey, accountUrl }),
-      [get("body")],
+      { url: finalizeUrl, payload: { csr }, accountKey, accountUrl },
+      [signedPost, get("body")],
     );
 
   const pollOrder = ({ accountKey, accountUrl, orderUrl }) =>
     pollResource({
-      load: () => signedPost({ url: orderUrl, payload: "", accountKey, accountUrl }),
+      request: { url: orderUrl, payload: "", accountKey, accountUrl },
       isTerminal: eq(identity, "invalid"),
-      onTerminal: (body) => orderFailureOf({ orderUrl, body }),
+      onTerminal: orderFailureOf(orderUrl),
     });
 
   const downloadCertificate = ({ accountKey, accountUrl, certificateUrl }) =>
     pipe(
-      signedPost({
+      {
         url: certificateUrl,
         payload: "",
         accountKey,
         accountUrl,
         accept: "application/pem-certificate-chain",
-      }),
-      [get("body")],
+      },
+      [signedPost, get("body")],
     );
 
   const revokeCertificate = ({ accountKey, accountUrl, certificatePem, reason }) =>
     pipe(
-      signedPost({
+      {
         url: directory.revokeCert,
         accountKey,
         accountUrl,
@@ -209,29 +214,40 @@ const buildClient = ({
           certificate: pemToLeafDerBase64Url(certificatePem),
           ...(reason !== undefined ? { reason } : {}),
         },
-      }),
-      [({ status }) => ({ status })],
+      },
+      [signedPost, pick(["status"])],
     );
 
-  const runChallengeWithCleanup = ({ accountKey, accountUrl, challengeInfo, authzUrl, onChallenge, onChallengeCleanup }) =>
-    pipe(
-      challengeInfo,
-      [
-        tap((info) => onChallenge?.(info)),
-        tryCatch(
-          pipe([
-            (info) => triggerChallenge({ accountKey, accountUrl, challengeUrl: info.challenge.url }),
-            () => pollAuthorization({ accountKey, accountUrl, authzUrl }),
-            tap(() => onChallengeCleanup?.(challengeInfo)),
-          ]),
-          (error, info) =>
-            pipe(info, [
-              tryCatch((item) => Promise.resolve(onChallengeCleanup?.(item)), () => undefined),
-              () => Promise.reject(error),
+  const challengeInfoOf = (authz) =>
+    pipe([
+      assign({
+        domain: () => authz.identifier?.value,
+        authz: () => authz,
+        challenge: identity,
+      }),
+      pick(["domain", "authz", "challenge", "token", "keyAuthorization", "dns01"]),
+    ]);
+
+  const runChallengeWithCleanup = ({ accountKey, accountUrl, authzUrl, onChallenge, onChallengeCleanup }) =>
+    (challengeInfo) =>
+      pipe(
+        challengeInfo,
+        [
+          tap((info) => onChallenge?.(info)),
+          tryCatch(
+            pipe([
+              (info) => triggerChallenge({ accountKey, accountUrl, challengeUrl: info.challenge.url }),
+              () => pollAuthorization({ accountKey, accountUrl, authzUrl }),
+              tap(() => onChallengeCleanup?.(challengeInfo)),
             ]),
-        ),
-      ],
-    );
+            (error, info) =>
+              pipe(info, [
+                tryCatch((item) => Promise.resolve(onChallengeCleanup?.(item)), () => undefined),
+                () => reject(error),
+              ]),
+          ),
+        ],
+      );
 
   const solveAuthorization = ({ accountKey, accountUrl, challengeType, onChallenge, onChallengeCleanup }) =>
     switchCase([
@@ -245,24 +261,18 @@ const buildClient = ({
             find(eq(get("type"), challengeType)),
             switchCase([
               Boolean,
-              (challenge) =>
+              pipe([
+                challengeInfoOf(authz),
                 runChallengeWithCleanup({
                   accountKey,
                   accountUrl,
                   authzUrl: authz.url ?? authz._url,
                   onChallenge,
                   onChallengeCleanup,
-                  challengeInfo: {
-                    domain: authz.identifier?.value,
-                    authz,
-                    challenge,
-                    token: challenge.token,
-                    keyAuthorization: challenge.keyAuthorization,
-                    dns01: challenge.dns01,
-                  },
                 }),
+              ]),
               () =>
-                Promise.reject(
+                reject(
                   new Error(`No ${challengeType} challenge offered for ${authz.identifier?.value}.`),
                 ),
             ]),
@@ -290,10 +300,7 @@ const buildClient = ({
         onChallengeCleanup,
       },
       [
-        assign({
-          createdOrder: ({ accountKey: key, accountUrl: kid, domains: list }) =>
-            createOrder({ accountKey: key, accountUrl: kid, domains: list }),
-        }),
+        assign({ createdOrder: createOrder }),
         assign({
           authorizations: ({ accountKey: key, accountUrl: kid, createdOrder }) =>
             pipe(
@@ -301,7 +308,8 @@ const buildClient = ({
               [
                 get("order.authorizations", []),
                 map((authzUrl) =>
-                  pipe(getAuthorization({ accountKey: key, accountUrl: kid, authzUrl }), [
+                  pipe(authzUrl, [
+                    fetchAuthz({ accountKey: key, accountUrl: kid }),
                     assign({ _url: () => authzUrl }),
                   ])),
               ],
@@ -322,9 +330,7 @@ const buildClient = ({
               ),
             ],
           )),
-        assign({
-          csr: ({ domains: list, domainKey: key }) => createCsr({ domains: list, domainKey: key }),
-        }),
+        assign({ csr: createCsr }),
         assign({
           finalized: ({ accountKey: key, accountUrl: kid, createdOrder, csr }) =>
             finalizeOrder({
@@ -395,6 +401,6 @@ export const createAcmeClient = ({
         identity,
         () => fetchDirectory({ directoryUrl, fetch }),
       ]),
-      (resolved) => buildClient({ directory: resolved, fetch, pollIntervalMs, maxPollAttempts }),
+      buildClient({ fetch, pollIntervalMs, maxPollAttempts }),
     ],
   );

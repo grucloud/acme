@@ -45,16 +45,20 @@ const readResponse = pipe([
   pick(["ok", "status", "headers", "body"]),
 ]);
 
+const reject = (error) => Promise.reject(error);
+const fetchJson = (fetch) => (url) => fetch(url, { headers: { Accept: "application/json" } });
+const fetchHead = (fetch) => (url) => fetch(url, { method: "HEAD" });
+
 // Fetches the RFC 8555 ACME directory document
 export const fetchDirectory = ({ directoryUrl, fetch = globalThis.fetch }) =>
   pipe(
     directoryUrl,
     [
-      (url) => fetch(url, { headers: { Accept: "application/json" } }),
+      fetchJson(fetch),
       switchCase([
         get("ok"),
         callProp("json"),
-        (response) => Promise.reject(new Error(`Failed to fetch ACME directory (${response.status})`)),
+        (response) => reject(new Error(`Failed to fetch ACME directory (${response.status})`)),
       ]),
     ],
   );
@@ -81,7 +85,7 @@ export const createTransport = ({ directory, fetch = globalThis.fetch }) => {
       directory,
       [
         get("newNonce"),
-        (url) => fetch(url, { method: "HEAD" }),
+        fetchHead(fetch),
         switchCase([
           get("ok"),
           pipe([
@@ -90,10 +94,10 @@ export const createTransport = ({ directory, fetch = globalThis.fetch }) => {
             switchCase([
               not(isEmpty),
               identity,
-              () => Promise.reject(new Error("ACME server did not return a Replay-Nonce header.")),
+              () => reject(new Error("ACME server did not return a Replay-Nonce header.")),
             ]),
           ]),
-          (response) => Promise.reject(new Error(`Failed to fetch ACME nonce (${response.status})`)),
+          (response) => reject(new Error(`Failed to fetch ACME nonce (${response.status})`)),
         ]),
       ],
     );
@@ -113,10 +117,7 @@ export const createTransport = ({ directory, fetch = globalThis.fetch }) => {
       { url, payload, accountKey, accountUrl, accept, retries },
       [
         assign({ nonce: getNonce }),
-        assign({
-          jws: ({ payload: data, url: targetUrl, nonce, accountKey: key, accountUrl: kid }) =>
-            signJws({ payload: data, url: targetUrl, nonce, accountKey: key, accountUrl: kid }),
-        }),
+        assign({ jws: signJws }),
         assign({
           response: ({ url: targetUrl, accept: acceptHeader, jws }) =>
             fetch(targetUrl, {
@@ -132,7 +133,7 @@ export const createTransport = ({ directory, fetch = globalThis.fetch }) => {
         tap(pipe([get("result.headers"), saveNonce])),
         switchCase([
           get("result.ok"),
-          pipe([get("result"), ({ status, headers, body }) => ({ status, headers, body })]),
+          pipe([get("result"), pick(["status", "headers", "body"])]),
           and([
             eq(get("result.body.type"), BAD_NONCE_TYPE),
             gt(get("retries"), 0),
@@ -146,7 +147,7 @@ export const createTransport = ({ directory, fetch = globalThis.fetch }) => {
               accept: acceptHeader,
               retries: left - 1,
             }),
-          pipe([get("result"), acmeErrorOf, (error) => Promise.reject(error)]),
+          pipe([get("result"), acmeErrorOf, reject]),
         ]),
       ],
     );
