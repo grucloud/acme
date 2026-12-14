@@ -32,6 +32,11 @@ async function startMockAcme(
     overrideAccountLocation,
     overrideOrderLocation,
     injectReplayNonce,
+    initialAuthzStatus,
+    overrideCertificateBody,
+    overrideCertificateContentType,
+    omitCertificateUrl = false,
+    invalidatePriorNoncesOnBadNonce = false,
   } = {},
 ) {
   let nonceSeq = 0;
@@ -143,6 +148,7 @@ async function startMockAcme(
     const badIdx = badNonceRemaining.indexOf(req.url);
     if (verified.badNonce || badIdx !== -1) {
       if (badIdx !== -1) badNonceRemaining.splice(badIdx, 1);
+      if (invalidatePriorNoncesOnBadNonce) activeNonces.clear();
       sendJson(res, 400, {
         type: "urn:ietf:params:acme:error:badNonce",
         detail: "JWS has an invalid anti-replay nonce",
@@ -171,11 +177,11 @@ async function startMockAcme(
         const httpChallengeUrl = `${authzUrl}/http`;
         const dnsChallengeUrl = `${authzUrl}/dns`;
         const authz = {
-          status: "pending",
+          status: initialAuthzStatus ?? "pending",
           identifier,
           challenges: [
-            { type: "http-01", url: httpChallengeUrl, status: "pending", token },
-            { type: "dns-01", url: dnsChallengeUrl, status: "pending", token },
+            { type: "http-01", url: httpChallengeUrl, status: initialAuthzStatus ?? "pending", token },
+            { type: "dns-01", url: dnsChallengeUrl, status: initialAuthzStatus ?? "pending", token },
           ],
         };
         authzs.set(authzUrl, { authz, polls: 0, orderUrl });
@@ -267,10 +273,13 @@ async function startMockAcme(
         entry.polls += 1;
         if (entry.polls >= 1) {
           entry.order.status = "valid";
-          entry.order.certificate = entry.certUrl;
+          if (!omitCertificateUrl) {
+            entry.order.certificate = entry.certUrl;
+          }
           certificates.set(
             entry.certUrl,
-            `-----BEGIN CERTIFICATE-----\n${Buffer.from(`cert-for-${entry.order.identifiers.map((i) => i.value).join(",")}`).toString("base64")}\n-----END CERTIFICATE-----\n`,
+            overrideCertificateBody ??
+              `-----BEGIN CERTIFICATE-----\n${Buffer.from(`cert-for-${entry.order.identifiers.map((i) => i.value).join(",")}`).toString("base64")}\n-----END CERTIFICATE-----\n`,
           );
         }
       }
@@ -281,7 +290,7 @@ async function startMockAcme(
 
     if (certificates.has(url)) {
       res.writeHead(200, {
-        "Content-Type": "application/pem-certificate-chain",
+        "Content-Type": overrideCertificateContentType ?? "application/pem-certificate-chain",
         "Replay-Nonce": nextNonce(),
       });
       res.end(certificates.get(url));
@@ -781,4 +790,157 @@ test("runs onChallengeCleanup when onChallenge throws and guards maxPollAttempts
       }),
     /timed out/i,
   );
+});
+
+test("cancels oversized response stream and rejects JSON array directory/error responses cleanly", async (context) => {
+  let streamCancelled = false;
+  const oversizedFetch = async () =>
+    new Response(
+      new ReadableStream({
+        pull(controller) {
+          controller.enqueue(new Uint8Array(128).fill(65));
+        },
+        cancel() {
+          streamCancelled = true;
+        },
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+
+  await assert.rejects(
+    () => createAcmeClient({ directoryUrl: "https://acme.example/directory", fetch: oversizedFetch, maxResponseBytes: 64 }),
+    /exceeds/i,
+  );
+  assert.equal(streamCancelled, true);
+
+  const arrayDirFetch = async () =>
+    new Response(JSON.stringify(["not", "a", "directory"]), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  await assert.rejects(
+    () => createAcmeClient({ directoryUrl: "https://acme.example/directory", fetch: arrayDirFetch }),
+    /directory|JSON object/i,
+  );
+
+  const { directoryUrl } = await startMockAcme(context, {
+    errorResponseOn: {
+      "/new-order": { status: 400, contentType: "application/json", body: JSON.stringify(["array-err"]) },
+    },
+  });
+  const client = await createAcmeClient({ directoryUrl, pollIntervalMs: 1 });
+  const accountKey = generateAccountKey();
+  const { url: accountUrl } = await client.createAccount({ accountKey });
+  await assert.rejects(
+    () => client.createOrder({ accountKey, accountUrl, domains: ["arrerr.example"] }),
+    (err) => {
+      assert.equal(err.status, 400);
+      assert.equal(err["0"], undefined);
+      return true;
+    },
+  );
+});
+
+test("validates accountUrl origin on signedPost (prevents cross-origin kid injection)", async (context) => {
+  const { directoryUrl } = await startMockAcme(context);
+  const client = await createAcmeClient({ directoryUrl, pollIntervalMs: 1 });
+  const accountKey = generateAccountKey();
+
+  await assert.rejects(
+    () =>
+      client.createOrder({
+        accountKey,
+        accountUrl: "https://evil.example/acct/1",
+        domains: ["kid-ssrf.example"],
+      }),
+    /origin/i,
+  );
+});
+
+test("fails fast on terminal authorizations before onChallenge and validates downloaded PEM & certificate URL", async (context) => {
+  const accountKey = generateAccountKey();
+
+  const { directoryUrl: invalidAuthzDir } = await startMockAcme(context, {
+    initialAuthzStatus: "invalid",
+  });
+  const client1 = await createAcmeClient({ directoryUrl: invalidAuthzDir, pollIntervalMs: 1 });
+  const { url: acct1 } = await client1.createAccount({ accountKey });
+  let onChallengeCalled = false;
+  await assert.rejects(
+    () =>
+      client1.obtainCertificate({
+        accountKey,
+        accountUrl: acct1,
+        domains: ["already-invalid.example"],
+        onChallenge: () => {
+          onChallengeCalled = true;
+        },
+      }),
+    /ended with status "invalid"/,
+  );
+  assert.equal(onChallengeCalled, false);
+
+  const { directoryUrl: noCertUrlDir } = await startMockAcme(context, { omitCertificateUrl: true });
+  const client2 = await createAcmeClient({ directoryUrl: noCertUrlDir, pollIntervalMs: 1 });
+  const { url: acct2 } = await client2.createAccount({ accountKey });
+  await assert.rejects(
+    () =>
+      client2.obtainCertificate({
+        accountKey,
+        accountUrl: acct2,
+        domains: ["nocert.example"],
+        onChallenge: () => {},
+      }),
+    /certificate URL/i,
+  );
+
+  const { directoryUrl: badPemDir } = await startMockAcme(context, {
+    overrideCertificateBody: "<html>not a cert</html>",
+    overrideCertificateContentType: "TEXT/HTML",
+  });
+  const client3 = await createAcmeClient({ directoryUrl: badPemDir, pollIntervalMs: 1 });
+  const { url: acct3 } = await client3.createAccount({ accountKey });
+  await assert.rejects(
+    () =>
+      client3.obtainCertificate({
+        accountKey,
+        accountUrl: acct3,
+        domains: ["badpem.example"],
+        onChallenge: () => {},
+      }),
+    /PEM certificate/i,
+  );
+});
+
+test("badNonce retry uses freshest Replay-Nonce instead of burning stale pooled nonces", async (context) => {
+  const { directoryUrl } = await startMockAcme(context, {
+    injectBadNonceOn: ["/order/1"],
+    invalidatePriorNoncesOnBadNonce: true,
+  });
+  let orderPollAttempts = 0;
+  const countingFetch = (url, init) => {
+    if (String(url).endsWith("/order/1")) orderPollAttempts += 1;
+    return globalThis.fetch(url, init);
+  };
+  const client = await createAcmeClient({ directoryUrl, fetch: countingFetch, pollIntervalMs: 1 });
+  const accountKey = generateAccountKey();
+  const { url: accountUrl } = await client.createAccount({ accountKey });
+
+  // Populate the nonce pool with 5 cached nonces via concurrent authz requests
+  const { url: seedOrderUrl, order: seedOrder } = await client.createOrder({
+    accountKey,
+    accountUrl,
+    domains: ["seed1.example", "seed2.example", "seed3.example", "seed4.example", "seed5.example"],
+  });
+  await client.getAuthorizations({ accountKey, accountUrl, order: seedOrder });
+
+  // Now GET /order/1 triggers badNonce AND server invalidates all 5 prior pooled nonces.
+  // With FIFO shift(), retries burn through 3 stale nonces and fail; with LIFO/flush, retry #1 succeeds!
+  const fetched = await client.getOrder({
+    accountKey,
+    accountUrl,
+    orderUrl: seedOrderUrl,
+  });
+  assert.equal(fetched.status, "pending");
+  assert.equal(orderPollAttempts, 2);
 });

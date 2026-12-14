@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import rubico from "rubico";
@@ -7,13 +7,23 @@ import callProp from "rubico/x/callProp.js";
 import identity from "rubico/x/identity.js";
 import isEmpty from "rubico/x/isEmpty.js";
 
-const { all, and, assign, eq, filter, forEach, get, lt, map, not, pipe, reduce, switchCase, tap } = rubico;
+const { all, and, assign, eq, filter, forEach, get, lt, map, not, or, pipe, reduce, switchCase, tap } = rubico;
 
 const isWithinDir = (baseDir) =>
   pipe([
     (target) => relative(resolve(baseDir), target),
     and([
       not(isEmpty),
+      not(eq(identity, "..")),
+      not(callProp("startsWith", `..${sep}`)),
+      not(isAbsolute),
+    ]),
+  ]);
+
+const isWithinOrEqualDir = (baseDir) =>
+  pipe([
+    (target) => relative(resolve(baseDir), target),
+    and([
       not(eq(identity, "..")),
       not(callProp("startsWith", `..${sep}`)),
       not(isAbsolute),
@@ -28,6 +38,31 @@ const safeResolve = (baseDir) =>
         isWithinDir(baseDir),
         identity,
         (target) => assert(false, new Error(`Path escapes base directory: ${target}`)),
+      ]),
+    ),
+  ]);
+
+const safeResolveExisting = (baseDir) =>
+  pipe([
+    safeResolve(baseDir),
+    realpathSync,
+    tap(
+      switchCase([
+        isWithinDir(realpathSync(baseDir)),
+        identity,
+        (target) => assert(false, new Error(`Path escapes base directory via symlink: ${target}`)),
+      ]),
+    ),
+  ]);
+
+const assertRealDirWithin = (baseDir) =>
+  pipe([
+    realpathSync,
+    tap(
+      switchCase([
+        isWithinOrEqualDir(realpathSync(baseDir)),
+        identity,
+        (target) => assert(false, new Error(`Output directory escapes base directory via symlink: ${target}`)),
       ]),
     ),
   ]);
@@ -95,7 +130,16 @@ const parseRecordLines = reduce(
 
 const parseLcov = pipe([
   callProp("split", "end_of_record"),
-  map(pipe([callProp("trim"), switchCase([not(isEmpty), pipe([callProp("split", "\n"), parseRecordLines]), () => null])])),
+  map(
+    pipe([
+      callProp("trim"),
+      switchCase([
+        not(isEmpty),
+        pipe([callProp("split", "\n"), map(callProp("trim")), parseRecordLines]),
+        () => null,
+      ]),
+    ]),
+  ),
   filter(Boolean),
 ]);
 
@@ -139,7 +183,7 @@ const renderFilePage = ({ rootDir, outDir }) => (record) => {
   return pipe(
     record.file,
     [
-      safeResolve(rootDir),
+      safeResolveExisting(rootDir),
       (filePath) => readFileSync(filePath, "utf8"),
       callProp("split", "\n"),
       (lines) =>
@@ -161,7 +205,9 @@ const renderFilePage = ({ rootDir, outDir }) => (record) => {
   <div class="card"><table class="source"><tbody>${rows}</tbody></table></div>
 </main></body></html>`,
       tap((html) => {
-        mkdirSync(dirname(target), { recursive: true });
+        const targetDir = dirname(target);
+        mkdirSync(targetDir, { recursive: true });
+        assertRealDirWithin(outDir)(targetDir);
         writeFileSync(target, html);
       }),
     ],

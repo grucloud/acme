@@ -5,11 +5,12 @@ import find from "rubico/x/find.js";
 import identity from "rubico/x/identity.js";
 import isEmpty from "rubico/x/isEmpty.js";
 import isIn from "rubico/x/isIn.js";
-import isObject from "rubico/x/isObject.js";
+import isString from "rubico/x/isString.js";
 import {
   createCsr,
   dns01Value,
   generateDomainKey,
+  isPlainObject,
   keyAuthorization,
   normalizeDomains,
   pemToLeafDerBase64Url,
@@ -25,6 +26,11 @@ export const LETS_ENCRYPT_STAGING = "https://acme-staging-v02.api.letsencrypt.or
 const isTerminalAuthzStatus = isIn(["invalid", "revoked", "expired", "deactivated"]);
 const VALID_REVOCATION_REASONS = [0, 1, 2, 3, 4, 5, 6, 8, 9, 10];
 const isValidRevocationReason = or([eq(identity, undefined), isIn(VALID_REVOCATION_REASONS)]);
+const isPemCertificate = and([
+  isString,
+  callProp("includes", "-----BEGIN CERTIFICATE-----"),
+  callProp("includes", "-----END CERTIFICATE-----"),
+]);
 
 const reject = (error) => Promise.reject(error);
 
@@ -288,7 +294,15 @@ const buildClient = ({
         accountUrl,
         accept: "application/pem-certificate-chain",
       },
-      [signedPost, get("body")],
+      [
+        signedPost,
+        get("body"),
+        switchCase([
+          isPemCertificate,
+          identity,
+          () => reject(new Error("ACME server did not return a valid PEM certificate.")),
+        ]),
+      ],
     );
 
   const revokeCertificate = ({ accountKey, accountUrl, certificatePem, reason }) =>
@@ -353,6 +367,8 @@ const buildClient = ({
     switchCase([
       eq(get("status"), "valid"),
       identity,
+      pipe([get("status"), isTerminalAuthzStatus]),
+      (authz) => reject(authzFailureOf(authz.url ?? authz._url)(authz)),
       (authz) =>
         pipe(
           authz,
@@ -429,11 +445,11 @@ const buildClient = ({
           finalized: switchCase([
             eq(get("readyOrder.status"), "valid"),
             get("readyOrder"),
-            ({ createdOrder, csr }) =>
+            ({ createdOrder, readyOrder, csr }) =>
               finalizeOrder({
                 accountKey,
                 accountUrl,
-                finalizeUrl: createdOrder.order.finalize,
+                finalizeUrl: readyOrder.finalize ?? createdOrder.order.finalize,
                 csr: csr.base64url,
               }),
           ]),
@@ -448,6 +464,11 @@ const buildClient = ({
               ]),
             ]),
         }),
+        switchCase([
+          get("validOrder.certificate"),
+          identity,
+          () => reject(new Error("ACME order is valid but missing certificate URL.")),
+        ]),
         assign({
           certificate: ({ validOrder }) =>
             downloadCertificate({
@@ -504,7 +525,7 @@ export const createAcmeClient = ({
         () => fetchDirectory({ directoryUrl, fetch, timeoutMs, maxResponseBytes, allowInsecureHttp }),
       ]),
       switchCase([
-        and([isObject, pipe([get("newNonce"), originOf, Boolean])]),
+        and([isPlainObject, pipe([get("newNonce"), originOf, Boolean])]),
         identity,
         () => reject(new Error("Invalid ACME directory: missing valid newNonce URL.")),
       ]),

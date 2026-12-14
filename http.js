@@ -3,12 +3,11 @@ import callProp from "rubico/x/callProp.js";
 import identity from "rubico/x/identity.js";
 import isEmpty from "rubico/x/isEmpty.js";
 import isIn from "rubico/x/isIn.js";
-import isObject from "rubico/x/isObject.js";
 import isString from "rubico/x/isString.js";
 import size from "rubico/x/size.js";
-import { isBase64UrlToken, signJws } from "./crypto.js";
+import { isBase64UrlToken, isPlainObject, signJws } from "./crypto.js";
 
-const { all, and, assign, eq, get, gt, gte, not, or, pick, pipe, reduce, switchCase, tap, tryCatch } = rubico;
+const { all, and, assign, eq, get, gt, gte, not, or, pick, pipe, switchCase, tap, tryCatch } = rubico;
 
 const BAD_NONCE_TYPE = "urn:ietf:params:acme:error:badNonce";
 const DEFAULT_TIMEOUT_MS = 30000;
@@ -71,29 +70,50 @@ export const validateUrl = ({ allowedOrigin, allowInsecureHttp = false } = {}) =
 
 const headersOf = pipe([get("headers"), Object.fromEntries]);
 
-const readStreamLimit = (maxBytes) => (stream) =>
+const readChunks = ({ reader, maxBytes, chunks = [], total = 0 }) =>
   pipe(
-    stream,
+    reader.read(),
     [
-      reduce(
-        ({ chunks, total }, chunk) =>
-          pipe(Buffer.from(chunk), [
-            (buf) => ({ nextTotal: total + buf.length, buf }),
+      switchCase([
+        get("done"),
+        () => Buffer.concat(chunks).toString("utf8"),
+        ({ value }) =>
+          pipe(Buffer.from(value), [
+            (buf) => ({ buf, nextTotal: total + buf.length }),
             switchCase([
               pipe([get("nextTotal"), gt(identity, maxBytes)]),
-              () => reject(new Error(`ACME response body exceeds maximum size of ${maxBytes} bytes.`)),
-              ({ nextTotal, buf }) => ({ chunks: [...chunks, buf], total: nextTotal }),
+              () =>
+                pipe(reader.cancel(), [
+                  tryCatch(identity, () => undefined),
+                  () => reject(new Error(`ACME response body exceeds maximum size of ${maxBytes} bytes.`)),
+                ]),
+              ({ buf, nextTotal }) =>
+                readChunks({ reader, maxBytes, chunks: [...chunks, buf], total: nextTotal }),
             ]),
           ]),
-        { chunks: [], total: 0 },
-      ),
-      ({ chunks }) => Buffer.concat(chunks).toString("utf8"),
+      ]),
+    ],
+  );
+
+const readStreamLimit = (maxBytes) => (stream) =>
+  pipe(
+    stream.getReader(),
+    [
+      (reader) =>
+        tryCatch(
+          () => readChunks({ reader, maxBytes }),
+          (error) =>
+            pipe(Promise.resolve(reader.cancel()), [
+              tryCatch(identity, () => undefined),
+              () => reject(error),
+            ]),
+        )(reader),
     ],
   );
 
 const readBodyText = (maxBytes = DEFAULT_MAX_RESPONSE_BYTES) =>
   switchCase([
-    get("body"),
+    pipe([get("body"), get("getReader"), Boolean]),
     pipe([get("body"), readStreamLimit(maxBytes)]),
     pipe([
       callProp("text"),
@@ -113,13 +133,13 @@ const isTextType = or([
 const parseBody = switchCase([
   pipe([get("text"), isEmpty]),
   () => null,
-  pipe([get("contentType"), isTextType]),
+  pipe([get("contentType"), callProp("toLowerCase"), isTextType]),
   get("text"),
   pipe([get("text"), tryCatch(JSON.parse, (_err, raw) => raw)]),
 ]);
 
 const normalizeErrorBody = switchCase([
-  isObject,
+  isPlainObject,
   identity,
   and([isString, not(isEmpty)]),
   (body) => ({ detail: body }),
@@ -186,7 +206,7 @@ export const fetchDirectory = ({
       fetchJson({ fetch, timeoutMs, allowInsecureHttp }),
       readResponse(maxResponseBytes),
       switchCase([
-        and([get("ok"), pipe([get("body"), isObject])]),
+        and([get("ok"), pipe([get("body"), isPlainObject])]),
         get("body"),
         not(get("ok")),
         (response) => reject(new Error(`Failed to fetch ACME directory (${response.status})`)),
@@ -213,7 +233,11 @@ export const createTransport = ({
     () => reject(new Error("Invalid ACME directory: missing valid newNonce origin.")),
   ]);
 
-  const consumeCachedNonce = (target) => target.nonces.shift() ?? "";
+  const consumeCachedNonce = (target) => target.nonces.pop() ?? "";
+
+  const clearCachedNonces = () => {
+    state.nonces.length = 0;
+  };
 
   const pushNonce = (nonce) =>
     pipe(state.nonces, [
@@ -280,6 +304,16 @@ export const createTransport = ({
           identity,
           () => reject(new Error("accountUrl is required for authenticated ACME requests.")),
         ]),
+        tap(
+          switchCase([
+            () => Boolean(accountUrl),
+            () =>
+              pipe(accountUrl, [
+                validateUrl({ allowedOrigin: effectiveOrigin, allowInsecureHttp }),
+              ]),
+            identity,
+          ]),
+        ),
         validateUrl({ allowedOrigin: effectiveOrigin, allowInsecureHttp }),
         (validUrl) =>
           pipe(
@@ -299,6 +333,7 @@ export const createTransport = ({
                   signal: AbortSignal.timeout(timeoutMs),
                 }),
               readResponse(maxResponseBytes),
+              tap.if(eq(get("body.type"), BAD_NONCE_TYPE), clearCachedNonces),
               tap(pipe([get("headers"), saveNonce])),
               switchCase([
                 get("ok"),

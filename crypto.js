@@ -8,6 +8,7 @@ import isEmpty from "rubico/x/isEmpty.js";
 import isIn from "rubico/x/isIn.js";
 import isObject from "rubico/x/isObject.js";
 import isString from "rubico/x/isString.js";
+import last from "rubico/x/last.js";
 import prepend from "rubico/x/prepend.js";
 import size from "rubico/x/size.js";
 import uniq from "rubico/x/uniq.js";
@@ -16,7 +17,10 @@ const { all, and, assign, eq, every, get, gt, gte, lt, lte, map, not, or, pipe, 
 
 const TOKEN_RE = /^[A-Za-z0-9_-]+$/;
 const DNS_LABEL_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
+const ALL_DIGITS_RE = /^\d+$/;
 const SUPPORTED_EC_CURVES = ["P-256", "P-384", "P-521"];
+
+export const isPlainObject = and([isObject, not(Array.isArray)]);
 
 const assertCond = (predicate, message) =>
   tap(
@@ -134,7 +138,7 @@ const OID_ECDSA_SHA384 = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03];
 const OID_ECDSA_SHA512 = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x04];
 const OID_RSA_SHA256 = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
 
-const KEY_SPECS = {
+const KEY_SPECS = Object.assign(Object.create(null), {
   rsa: { jwsAlg: "RS256", hash: "sha256", csrOid: OID_RSA_SHA256, withNull: true, isEc: false },
   prime256v1: { jwsAlg: "ES256", hash: "sha256", csrOid: OID_ECDSA_SHA256, withNull: false, isEc: true },
   secp384r1: { jwsAlg: "ES384", hash: "sha384", csrOid: OID_ECDSA_SHA384, withNull: false, isEc: true },
@@ -142,7 +146,7 @@ const KEY_SPECS = {
   "P-256": { jwsAlg: "ES256", hash: "sha256", csrOid: OID_ECDSA_SHA256, withNull: false, isEc: true },
   "P-384": { jwsAlg: "ES384", hash: "sha384", csrOid: OID_ECDSA_SHA384, withNull: false, isEc: true },
   "P-521": { jwsAlg: "ES512", hash: "sha512", csrOid: OID_ECDSA_SHA512, withNull: false, isEc: true },
-};
+});
 
 const keySpecName = switchCase([
   eq(get("asymmetricKeyType"), "rsa"),
@@ -154,7 +158,11 @@ const keySpecName = switchCase([
 
 const keySpecOf = pipe([
   keySpecName,
-  (name) => KEY_SPECS[name] ?? assert(false, new Error(`Unsupported key type or curve: ${name}`)),
+  switchCase([
+    (name) => Object.hasOwn(KEY_SPECS, name),
+    (name) => KEY_SPECS[name],
+    (name) => assert(false, new Error(`Unsupported key type or curve: ${name}`)),
+  ]),
 ]);
 
 const jwsSignBytes = ({ key, spec, data }) =>
@@ -162,8 +170,8 @@ const jwsSignBytes = ({ key, spec, data }) =>
 
 const validateJwsUrl = assertCond(and([isString, not(isEmpty)]), "Invalid JWS url.");
 const validateJwsPayload = assertCond(
-  or([eq(identity, ""), isObject]),
-  "Invalid JWS payload; expected object or empty string.",
+  or([eq(identity, ""), isPlainObject]),
+  "Invalid JWS payload; expected plain object or empty string.",
 );
 
 // Signs a flattened JSON Web Signature request body (RFC 8555 §6.2)
@@ -299,7 +307,11 @@ const isValidAsciiDomain = and([
   pipe([
     stripWildcard,
     callProp("split", "."),
-    every((label) => DNS_LABEL_RE.test(label)),
+    and([
+      gte(size, 2),
+      every((label) => DNS_LABEL_RE.test(label)),
+      pipe([last, not((tld) => ALL_DIGITS_RE.test(tld))]),
+    ]),
   ]),
 ]);
 

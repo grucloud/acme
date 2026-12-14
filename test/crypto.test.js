@@ -277,3 +277,34 @@ test("signJws rejects empty or malformed nonce, empty url, and undefined payload
     /payload/i,
   );
 });
+
+test("signJws rejects prototype property key types and JSON array payloads", () => {
+  const accountKey = generateAccountKey();
+  assert.throws(
+    () =>
+      signJws({
+        payload: { ok: true },
+        url: "https://acme.example/acct",
+        nonce: "nonce-1",
+        accountKey: { asymmetricKeyType: "toString" },
+      }),
+    /Unsupported key type/i,
+  );
+  assert.throws(
+    () =>
+      signJws({
+        payload: ["not", "an", "object"],
+        url: "https://acme.example/acct",
+        nonce: "nonce-1",
+        accountKey,
+      }),
+    /payload/i,
+  );
+});
+
+test("createCsr rejects IPv4 literals, single-label hosts, and single-label wildcards", async () => {
+  const key = generateDomainKey();
+  for (const invalid of ["127.0.0.1", "localhost", "*.com"]) {
+    await assert.rejects(() => createCsr({ domains: [invalid], domainKey: key }), /domain/i);
+  }
+});
