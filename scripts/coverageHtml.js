@@ -1,10 +1,36 @@
+import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import rubico from "rubico";
 import callProp from "rubico/x/callProp.js";
+import identity from "rubico/x/identity.js";
 import isEmpty from "rubico/x/isEmpty.js";
 
-const { all, assign, eq, filter, forEach, get, lt, map, not, pipe, reduce, switchCase, tap } = rubico;
+const { all, and, assign, eq, filter, forEach, get, lt, map, not, pipe, reduce, switchCase, tap } = rubico;
+
+const isWithinDir = (baseDir) =>
+  pipe([
+    (target) => relative(resolve(baseDir), target),
+    and([
+      not(isEmpty),
+      not(eq(identity, "..")),
+      not(callProp("startsWith", `..${sep}`)),
+      not(isAbsolute),
+    ]),
+  ]);
+
+const safeResolve = (baseDir) =>
+  pipe([
+    (entry) => resolve(baseDir, entry),
+    tap(
+      switchCase([
+        isWithinDir(baseDir),
+        identity,
+        (target) => assert(false, new Error(`Path escapes base directory: ${target}`)),
+      ]),
+    ),
+  ]);
 
 const escapeHtml = pipe([
   callProp("replaceAll", "&", "&amp;"),
@@ -100,8 +126,9 @@ const metricCell = ({ hit, found }) => {
 
 const renderFilePage = ({ rootDir, outDir }) => (record) =>
   pipe(
-    resolve(rootDir, record.file),
+    record.file,
     [
+      safeResolve(rootDir),
       (filePath) => readFileSync(filePath, "utf8"),
       callProp("split", "\n"),
       (lines) =>
@@ -123,7 +150,7 @@ const renderFilePage = ({ rootDir, outDir }) => (record) =>
   <div class="card"><table class="source"><tbody>${rows}</tbody></table></div>
 </main></body></html>`,
       tap((html) => {
-        const target = resolve(outDir, `${record.file}.html`);
+        const target = safeResolve(outDir)(`${record.file}.html`);
         mkdirSync(dirname(target), { recursive: true });
         writeFileSync(target, html);
       }),
@@ -170,7 +197,7 @@ const renderIndexPage = ({ outDir, packageName }) => (records) =>
     ],
   );
 
-const generateCoverageHtml = ({ rootDir = process.cwd() } = {}) =>
+export const generateCoverageHtml = ({ rootDir = process.cwd() } = {}) =>
   pipe(
     {
       rootDir,
@@ -191,4 +218,12 @@ const generateCoverageHtml = ({ rootDir = process.cwd() } = {}) =>
     ],
   );
 
-generateCoverageHtml();
+pipe(
+  process.argv[1],
+  [
+    tap.if(
+      and([Boolean, pipe([resolve, eq(identity, fileURLToPath(import.meta.url))])]),
+      () => generateCoverageHtml(),
+    ),
+  ],
+);

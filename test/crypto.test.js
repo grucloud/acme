@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createHash, createPublicKey, verify } from "node:crypto";
+import { createHash, createPublicKey, generateKeyPairSync, verify } from "node:crypto";
 import { test } from "node:test";
 import {
   createCsr,
@@ -108,13 +108,13 @@ test("signJws produces valid ES256, RS256, and POST-as-GET signatures", () => {
   );
 });
 
-test("createCsr encodes valid PKCS#10 EC and RSA CSRs verified by openssl", () => {
+test("createCsr encodes valid PKCS#10 EC and RSA CSRs verified by openssl", async () => {
   for (const key of [
     generateDomainKey({ type: "ec", namedCurve: "P-256" }),
     generateDomainKey({ type: "rsa", modulusLength: 2048 }),
   ]) {
     const domains = ["example.com", "www.example.com", "api.example.com"];
-    const csr = createCsr({ domains, domainKey: key });
+    const csr = await createCsr({ domains, domainKey: key });
     assert.ok(csr.pem.startsWith("-----BEGIN CERTIFICATE REQUEST-----\n"));
     assert.ok(csr.pem.endsWith("-----END CERTIFICATE REQUEST-----\n"));
     assert.equal(csr.base64url, toBase64Url(csr.der));
@@ -147,4 +147,108 @@ test("pemToLeafDerBase64Url extracts the first certificate DER from a PEM chain"
   ].join("\n");
 
   assert.equal(pemToLeafDerBase64Url(pem), leaf.toString("base64url"));
+});
+
+test("keyAuthorization rejects invalid or path-traversal challenge tokens", () => {
+  const accountKey = generateAccountKey();
+  assert.throws(() => keyAuthorization({ token: "../../etc/passwd", accountKey }), /token/i);
+  assert.throws(() => keyAuthorization({ token: "", accountKey }), /token/i);
+  assert.throws(() => keyAuthorization({ token: "bad/token", accountKey }), /token/i);
+});
+
+test("signJws supports ES384 (P-384) and ES512 (P-521) and rejects unsupported keys", () => {
+  for (const [namedCurve, expectedAlg, hash] of [
+    ["P-384", "ES384", "sha384"],
+    ["P-521", "ES512", "sha512"],
+  ]) {
+    const key = generateDomainKey({ type: "ec", namedCurve });
+    const jws = signJws({
+      payload: { ok: true },
+      url: "https://acme.example/new-account",
+      nonce: "nonce-curve",
+      accountKey: key,
+    });
+    const header = JSON.parse(Buffer.from(jws.protected, "base64url").toString("utf8"));
+    assert.equal(header.alg, expectedAlg);
+    assert.equal(
+      verify(
+        hash,
+        Buffer.from(`${jws.protected}.${jws.payload}`),
+        { key: key.publicKey, dsaEncoding: "ieee-p1363" },
+        Buffer.from(jws.signature, "base64url"),
+      ),
+      true,
+    );
+  }
+
+  const edKey = generateKeyPairSync("ed25519");
+  assert.throws(
+    () =>
+      signJws({
+        payload: { ok: true },
+        url: "https://acme.example/new-account",
+        nonce: "nonce-ed",
+        accountKey: edKey,
+      }),
+    /Unsupported/i,
+  );
+});
+
+test("generateDomainKey rejects weak RSA modulusLength (< 2048)", () => {
+  assert.throws(() => generateDomainKey({ type: "rsa", modulusLength: 1024 }), /2048/);
+});
+
+test("createCsr supports P-384 and P-521 EC keys verified by openssl", async () => {
+  for (const [namedCurve, expectedSigAlg] of [
+    ["P-384", "ecdsa-with-SHA384"],
+    ["P-521", "ecdsa-with-SHA512"],
+  ]) {
+    const key = generateDomainKey({ type: "ec", namedCurve });
+    const csr = await createCsr({ domains: ["ec.example.com"], domainKey: key });
+    const output = execFileSync("openssl", ["req", "-noout", "-verify", "-text"], {
+      input: csr.pem,
+      encoding: "utf8",
+    });
+    assert.match(output, /DNS:ec\.example\.com/);
+    assert.match(output, new RegExp(`Signature Algorithm: ${expectedSigAlg}`));
+  }
+});
+
+test("createCsr normalizes IDN via Punycode, omits CN > 64 chars, and rejects invalid domains", async () => {
+  const key = generateDomainKey({ type: "ec", namedCurve: "P-256" });
+
+  const idnCsr = await createCsr({ domains: ["bücher.example"], domainKey: key });
+  const idnOutput = execFileSync("openssl", ["req", "-noout", "-verify", "-text"], {
+    input: idnCsr.pem,
+    encoding: "utf8",
+  });
+  assert.match(idnOutput, /DNS:xn--bcher-kva\.example/);
+
+  const longDomain = `sub.${"a".repeat(60)}.example.com`;
+  const longCsr = await createCsr({ domains: [longDomain], domainKey: key });
+  const longOutput = execFileSync("openssl", ["req", "-noout", "-verify", "-text"], {
+    input: longCsr.pem,
+    encoding: "utf8",
+  });
+  assert.doesNotMatch(longOutput, /Subject: CN/);
+  assert.match(longOutput, new RegExp(`DNS:${longDomain.replaceAll(".", "\\.")}`));
+
+  for (const bad of ["bad domain", "foo\0bar.com", ""]) {
+    await assert.rejects(() => createCsr({ domains: [bad], domainKey: key }), /domain/i);
+  }
+});
+
+test("pemToLeafDerBase64Url throws a clear error on malformed PEM", () => {
+  assert.throws(() => pemToLeafDerBase64Url("not a pem"), /Invalid PEM/);
+  assert.throws(() => pemToLeafDerBase64Url("-----BEGIN CERTIFICATE-----\n"), /Invalid PEM/);
+});
+
+test("createCsr consistently returns a Promise", async () => {
+  const key = generateDomainKey();
+  const pending = createCsr({ domains: ["example.com"], domainKey: key });
+  assert.equal(pending instanceof Promise, true);
+  const csr = await pending;
+  assert.ok(csr.der);
+  assert.ok(csr.base64url);
+  assert.ok(csr.pem);
 });

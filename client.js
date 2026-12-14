@@ -11,23 +11,29 @@ import {
   generateDomainKey,
   keyAuthorization,
   pemToLeafDerBase64Url,
+  validateToken,
 } from "./crypto.js";
-import { createTransport, fetchDirectory } from "./http.js";
+import { createTransport, fetchDirectory, originOf } from "./http.js";
 
-const { and, assign, eq, get, gt, map, not, pick, pipe, switchCase, tap, tryCatch } = rubico;
+const { and, assign, eq, get, gte, map, pick, pipe, switchCase, tap, tryCatch } = rubico;
 
 export const LETS_ENCRYPT_PRODUCTION = "https://acme-v02.api.letsencrypt.org/directory";
 export const LETS_ENCRYPT_STAGING = "https://acme-staging-v02.api.letsencrypt.org/directory";
 
 const isTerminalAuthzStatus = isIn(["invalid", "revoked", "expired", "deactivated"]);
 
+const reject = (error) => Promise.reject(error);
+
 const enrichChallenge = (accountKey) =>
   switchCase([
-    get("token"),
-    assign({
-      keyAuthorization: ({ token }) => keyAuthorization({ token, accountKey }),
-      dns01: ({ token }) => dns01Value({ token, accountKey }),
-    }),
+    (challenge) => challenge?.token !== undefined,
+    pipe([
+      tap(pipe([get("token"), validateToken])),
+      assign({
+        keyAuthorization: ({ token }) => keyAuthorization({ token, accountKey }),
+        dns01: ({ token }) => dns01Value({ token, accountKey }),
+      }),
+    ]),
     identity,
   ]);
 
@@ -35,8 +41,6 @@ const enrichAuthorization = (accountKey) =>
   assign({
     challenges: pipe([get("challenges", []), map(enrichChallenge(accountKey))]),
   });
-
-const reject = (error) => Promise.reject(error);
 
 const authzFailureOf = (authzUrl) => (body) =>
   pipe(
@@ -67,24 +71,47 @@ const orderFailureOf = (orderUrl) => (body) =>
     { order: body },
   );
 
-const retryDelayMs = (defaultMs) =>
+const clampDelay = (maxMs) => (ms) => Math.min(Math.max(0, ms), maxMs);
+
+const retryDelayMs = ({ defaultMs, maxMs }) =>
   pipe([
     get("retry-after", ""),
     callProp("trim"),
     switchCase([
-      and([not(isEmpty), pipe([Number, Number.isFinite]), pipe([Number, gt(identity, 0)])]),
+      isEmpty,
+      () => defaultMs,
+      pipe([Number, and([Number.isFinite, gte(identity, 0)])]),
       (raw) => Number(raw) * 1000,
+      pipe([Date.parse, Number.isFinite]),
+      (raw) => Date.parse(raw) - Date.now(),
       () => defaultMs,
     ]),
+    clampDelay(maxMs),
   ]);
+
+const requireLocation = switchCase([
+  get("headers.location"),
+  identity,
+  () => reject(new Error("ACME server did not return a Location header.")),
+]);
 
 // Builds an RFC 8555 ACME v2 client from a resolved directory (no classes)
 const buildClient = ({
   fetch = globalThis.fetch,
   pollIntervalMs = 1000,
   maxPollAttempts = 30,
+  timeoutMs = 30000,
+  maxRetryDelayMs = 60000,
+  allowedOrigin,
+  allowInsecureHttp = false,
 }) => (directory) => {
-  const { signedPost } = createTransport({ directory, fetch });
+  const { signedPost } = createTransport({
+    directory,
+    fetch,
+    timeoutMs,
+    allowedOrigin,
+    allowInsecureHttp,
+  });
 
   const createAccount = ({
     accountKey,
@@ -96,13 +123,18 @@ const buildClient = ({
       {
         url: directory.newAccount,
         accountKey,
+        useJwk: true,
         payload: {
           contact,
           termsOfServiceAgreed,
           ...(onlyReturnExisting ? { onlyReturnExisting: true } : {}),
         },
       },
-      [signedPost, ({ headers, body }) => ({ url: headers.location, account: body })],
+      [
+        signedPost,
+        requireLocation,
+        ({ headers, body }) => ({ url: headers.location, account: body }),
+      ],
     );
 
   const createOrder = ({ accountKey, accountUrl, domains, notBefore, notAfter }) =>
@@ -117,7 +149,11 @@ const buildClient = ({
           ...(notAfter ? { notAfter } : {}),
         },
       },
-      [signedPost, ({ headers, body }) => ({ url: headers.location, order: body })],
+      [
+        signedPost,
+        requireLocation,
+        ({ headers, body }) => ({ url: headers.location, order: body }),
+      ],
     );
 
   const getOrder = ({ accountKey, accountUrl, orderUrl }) =>
@@ -150,23 +186,36 @@ const buildClient = ({
       [signedPost, get("body")],
     );
 
-  const pollResource = ({ request, isTerminal, onTerminal, attemptsLeft = maxPollAttempts }) =>
+  const pollResource = ({
+    request,
+    isDone = eq(identity, "valid"),
+    isTerminal,
+    onTerminal,
+    attemptsLeft = maxPollAttempts,
+  }) =>
     pipe(
       request,
       [
         signedPost,
         switchCase([
-          eq(get("body.status"), "valid"),
+          pipe([get("body.status"), isDone]),
           get("body"),
           pipe([get("body.status"), isTerminal]),
           pipe([get("body"), onTerminal, reject]),
           eq(attemptsLeft, 1),
-          () => reject(new Error("ACME polling timed out waiting for valid status.")),
+          () => reject(new Error("ACME polling timed out.")),
           pipe([
             get("headers"),
-            retryDelayMs(pollIntervalMs),
+            retryDelayMs({ defaultMs: pollIntervalMs, maxMs: maxRetryDelayMs }),
             delay,
-            () => pollResource({ request, isTerminal, onTerminal, attemptsLeft: attemptsLeft - 1 }),
+            () =>
+              pollResource({
+                request,
+                isDone,
+                isTerminal,
+                onTerminal,
+                attemptsLeft: attemptsLeft - 1,
+              }),
           ]),
         ]),
       ],
@@ -184,6 +233,14 @@ const buildClient = ({
       { url: finalizeUrl, payload: { csr }, accountKey, accountUrl },
       [signedPost, get("body")],
     );
+
+  const pollOrderReady = ({ accountKey, accountUrl, orderUrl }) =>
+    pollResource({
+      request: { url: orderUrl, payload: "", accountKey, accountUrl },
+      isDone: isIn(["ready", "valid"]),
+      isTerminal: eq(identity, "invalid"),
+      onTerminal: orderFailureOf(orderUrl),
+    });
 
   const pollOrder = ({ accountKey, accountUrl, orderUrl }) =>
     pollResource({
@@ -315,15 +372,23 @@ const buildClient = ({
             }),
           ),
         ])),
+        assign({
+          readyOrder: ({ createdOrder }) =>
+            pollOrderReady({ accountKey, accountUrl, orderUrl: createdOrder.url }),
+        }),
         assign({ csr: createCsr }),
         assign({
-          finalized: ({ createdOrder, csr }) =>
-            finalizeOrder({
-              accountKey,
-              accountUrl,
-              finalizeUrl: createdOrder.order.finalize,
-              csr: csr.base64url,
-            }),
+          finalized: switchCase([
+            eq(get("readyOrder.status"), "valid"),
+            get("readyOrder"),
+            ({ createdOrder, csr }) =>
+              finalizeOrder({
+                accountKey,
+                accountUrl,
+                finalizeUrl: createdOrder.order.finalize,
+                csr: csr.base64url,
+              }),
+          ]),
         }),
         assign({
           validOrder: ({ createdOrder, finalized }) =>
@@ -377,6 +442,9 @@ export const createAcmeClient = ({
   fetch = globalThis.fetch,
   pollIntervalMs = 1000,
   maxPollAttempts = 30,
+  timeoutMs = 30000,
+  maxRetryDelayMs = 60000,
+  allowInsecureHttp = false,
 } = {}) =>
   pipe(
     directory,
@@ -384,8 +452,19 @@ export const createAcmeClient = ({
       switchCase([
         Boolean,
         identity,
-        () => fetchDirectory({ directoryUrl, fetch }),
+        () => fetchDirectory({ directoryUrl, fetch, timeoutMs, allowInsecureHttp }),
       ]),
-      buildClient({ fetch, pollIntervalMs, maxPollAttempts }),
+      (resolvedDirectory) =>
+        buildClient({
+          fetch,
+          pollIntervalMs,
+          maxPollAttempts,
+          timeoutMs,
+          maxRetryDelayMs,
+          allowedOrigin: directory
+            ? originOf(resolvedDirectory?.newNonce)
+            : originOf(directoryUrl) ?? originOf(resolvedDirectory?.newNonce),
+          allowInsecureHttp,
+        })(resolvedDirectory),
     ],
   );

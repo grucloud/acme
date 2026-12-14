@@ -1,10 +1,29 @@
+import assert from "node:assert/strict";
 import { createHash, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
+import { domainToASCII } from "node:url";
 import rubico from "rubico";
 import callProp from "rubico/x/callProp.js";
 import identity from "rubico/x/identity.js";
+import isEmpty from "rubico/x/isEmpty.js";
+import isIn from "rubico/x/isIn.js";
+import isString from "rubico/x/isString.js";
+import prepend from "rubico/x/prepend.js";
 import size from "rubico/x/size.js";
 
-const { all, assign, eq, get, gt, lt, map, pipe, switchCase } = rubico;
+const { all, and, assign, eq, every, get, gt, gte, lt, lte, map, not, pipe, switchCase, tap } = rubico;
+
+const TOKEN_RE = /^[A-Za-z0-9_-]+$/;
+const DNS_LABEL_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
+const SUPPORTED_EC_CURVES = ["P-256", "P-384", "P-521"];
+
+const assertCond = (predicate, message) =>
+  tap(
+    switchCase([
+      predicate,
+      identity,
+      () => assert(false, new Error(message)),
+    ]),
+  );
 
 // Encodes bytes or text as unpadded base64url (RFC 7515 / RFC 8555)
 export const toBase64Url = (input) => Buffer.from(input).toString("base64url");
@@ -17,15 +36,29 @@ const privateKeyOf = (key) => key?.privateKey ?? key;
 // Generates an ECDSA P-256 key pair suitable for an ACME account
 export const generateAccountKey = () => generateKeyPairSync("ec", { namedCurve: "P-256" });
 
-// Generates a domain key pair (EC P-256 by default, or RSA)
+// Generates a domain key pair (EC P-256/P-384/P-521, or RSA >= 2048)
 export const generateDomainKey = ({ type = "ec", namedCurve = "P-256", modulusLength = 2048 } = {}) =>
   pipe(
     { type, namedCurve, modulusLength },
     [
       switchCase([
         eq(get("type"), "rsa"),
-        ({ modulusLength: length }) => generateKeyPairSync("rsa", { modulusLength: length }),
-        ({ namedCurve: curve }) => generateKeyPairSync("ec", { namedCurve: curve }),
+        pipe([
+          assertCond(
+            pipe([get("modulusLength"), and([Number.isInteger, gte(identity, 2048)])]),
+            "RSA modulusLength must be an integer >= 2048.",
+          ),
+          ({ modulusLength: length }) => generateKeyPairSync("rsa", { modulusLength: length }),
+        ]),
+        eq(get("type"), "ec"),
+        pipe([
+          assertCond(
+            pipe([get("namedCurve"), isIn(SUPPORTED_EC_CURVES)]),
+            `Unsupported EC curve; expected one of ${SUPPORTED_EC_CURVES.join(", ")}.`,
+          ),
+          ({ namedCurve: curve }) => generateKeyPairSync("ec", { namedCurve: curve }),
+        ]),
+        ({ type: unsupported }) => assert(false, new Error(`Unsupported key type: ${unsupported}`)),
       ]),
     ],
   );
@@ -38,75 +71,27 @@ export const publicJwkOf = pipe([
   switchCase([
     eq(get("kty"), "EC"),
     ({ crv, kty, x, y }) => ({ crv, kty, x, y }),
+    eq(get("kty"), "RSA"),
     ({ e, kty, n }) => ({ e, kty, n }),
+    ({ kty }) => assert(false, new Error(`Unsupported JWK key type: ${kty}`)),
   ]),
 ]);
 
 // Computes the RFC 7638 SHA-256 JWK thumbprint
 export const jwkThumbprint = pipe([publicJwkOf, JSON.stringify, sha256Base64Url]);
 
+// Validates RFC 8555 challenge token base64url characters to prevent path traversal
+export const validateToken = assertCond(
+  and([isString, (token) => TOKEN_RE.test(token)]),
+  "Invalid ACME challenge token.",
+);
+
 // Computes keyAuthorization = token + "." + thumbprint (RFC 8555 §8.1)
-export const keyAuthorization = ({ token, accountKey }) => `${token}.${jwkThumbprint(accountKey)}`;
+export const keyAuthorization = ({ token, accountKey }) =>
+  pipe(token, [validateToken, (validToken) => `${validToken}.${jwkThumbprint(accountKey)}`]);
 
 // Computes the TXT record value for dns-01 challenges (RFC 8555 §8.4)
 export const dns01Value = pipe([keyAuthorization, sha256Base64Url]);
-
-const jwsAlgOf = switchCase([
-  eq(get("asymmetricKeyType"), "rsa"),
-  () => "RS256",
-  () => "ES256",
-]);
-
-const jwsSignBytes = switchCase([
-  eq(get("alg"), "ES256"),
-  ({ key, data }) => sign("sha256", data, { key, dsaEncoding: "ieee-p1363" }),
-  ({ key, data }) => sign("sha256", data, key),
-]);
-
-// Signs a flattened JSON Web Signature request body (RFC 8555 §6.2)
-export const signJws = ({ payload, url, nonce, accountKey, accountUrl }) =>
-  pipe(
-    accountKey,
-    [
-      privateKeyOf,
-      (key) => ({ key }),
-      assign({ alg: pipe([get("key"), jwsAlgOf]) }),
-      assign({
-        protectedHeader: switchCase([
-          () => Boolean(accountUrl),
-          ({ alg }) => ({ alg, nonce, url, kid: accountUrl }),
-          ({ alg, key }) => ({ alg, nonce, url, jwk: publicJwkOf(key) }),
-        ]),
-      }),
-      assign({
-        protectedB64: pipe([get("protectedHeader"), JSON.stringify, toBase64Url]),
-        payloadB64: () =>
-          pipe(payload, [
-            switchCase([
-              eq(identity, ""),
-              () => "",
-              pipe([JSON.stringify, toBase64Url]),
-            ]),
-          ]),
-      }),
-      assign({
-        signature: pipe([
-          ({ key, alg, protectedB64, payloadB64 }) => ({
-            key,
-            alg,
-            data: Buffer.from(`${protectedB64}.${payloadB64}`),
-          }),
-          jwsSignBytes,
-          toBase64Url,
-        ]),
-      }),
-      ({ protectedB64, payloadB64, signature }) => ({
-        protected: protectedB64,
-        payload: payloadB64,
-        signature,
-      }),
-    ],
-  );
 
 // --- ASN.1 DER primitives & PKCS#10 CSR encoding ---
 
@@ -141,13 +126,88 @@ const OID_CN = [0x55, 0x04, 0x03];
 const OID_EXTENSION_REQUEST = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x0e];
 const OID_SAN = [0x55, 0x1d, 0x11];
 const OID_ECDSA_SHA256 = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
+const OID_ECDSA_SHA384 = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03];
+const OID_ECDSA_SHA512 = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x04];
 const OID_RSA_SHA256 = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
 
-const csrAlgIdOf = switchCase([
+const KEY_SPECS = {
+  rsa: { jwsAlg: "RS256", hash: "sha256", csrOid: OID_RSA_SHA256, withNull: true, isEc: false },
+  prime256v1: { jwsAlg: "ES256", hash: "sha256", csrOid: OID_ECDSA_SHA256, withNull: false, isEc: true },
+  secp384r1: { jwsAlg: "ES384", hash: "sha384", csrOid: OID_ECDSA_SHA384, withNull: false, isEc: true },
+  secp521r1: { jwsAlg: "ES512", hash: "sha512", csrOid: OID_ECDSA_SHA512, withNull: false, isEc: true },
+  "P-256": { jwsAlg: "ES256", hash: "sha256", csrOid: OID_ECDSA_SHA256, withNull: false, isEc: true },
+  "P-384": { jwsAlg: "ES384", hash: "sha384", csrOid: OID_ECDSA_SHA384, withNull: false, isEc: true },
+  "P-521": { jwsAlg: "ES512", hash: "sha512", csrOid: OID_ECDSA_SHA512, withNull: false, isEc: true },
+};
+
+const keySpecName = switchCase([
   eq(get("asymmetricKeyType"), "rsa"),
-  () => pipe(OID_RSA_SHA256, [derOid, (oid) => [oid, derNull], derSequence]),
-  () => pipe(OID_ECDSA_SHA256, [derOid, wrap, derSequence]),
+  () => "rsa",
+  eq(get("asymmetricKeyType"), "ec"),
+  get("asymmetricKeyDetails.namedCurve"),
+  get("asymmetricKeyType"),
 ]);
+
+const keySpecOf = pipe([
+  keySpecName,
+  (name) => KEY_SPECS[name] ?? assert(false, new Error(`Unsupported key type or curve: ${name}`)),
+]);
+
+const jwsSignBytes = ({ key, spec, data }) =>
+  sign(spec.hash, data, spec.isEc ? { key, dsaEncoding: "ieee-p1363" } : key);
+
+// Signs a flattened JSON Web Signature request body (RFC 8555 §6.2)
+export const signJws = ({ payload, url, nonce, accountKey, accountUrl }) =>
+  pipe(
+    accountKey,
+    [
+      privateKeyOf,
+      (key) => ({ key }),
+      assign({ spec: pipe([get("key"), keySpecOf]) }),
+      assign({ alg: get("spec.jwsAlg") }),
+      assign({
+        protectedHeader: switchCase([
+          () => Boolean(accountUrl),
+          ({ alg }) => ({ alg, nonce, url, kid: accountUrl }),
+          ({ alg, key }) => ({ alg, nonce, url, jwk: publicJwkOf(key) }),
+        ]),
+      }),
+      assign({
+        protectedB64: pipe([get("protectedHeader"), JSON.stringify, toBase64Url]),
+        payloadB64: () =>
+          pipe(payload, [
+            switchCase([
+              eq(identity, ""),
+              () => "",
+              pipe([JSON.stringify, toBase64Url]),
+            ]),
+          ]),
+      }),
+      assign({
+        signature: pipe([
+          ({ key, spec, protectedB64, payloadB64 }) => ({
+            key,
+            spec,
+            data: Buffer.from(`${protectedB64}.${payloadB64}`),
+          }),
+          jwsSignBytes,
+          toBase64Url,
+        ]),
+      }),
+      ({ protectedB64, payloadB64, signature }) => ({
+        protected: protectedB64,
+        payload: payloadB64,
+        signature,
+      }),
+    ],
+  );
+
+const csrAlgIdOf = (spec) =>
+  pipe(spec.csrOid, [
+    derOid,
+    (oid) => (spec.withNull ? [oid, derNull] : [oid]),
+    derSequence,
+  ]);
 
 const wrapBase64 = switchCase([
   eq(pipe([get("text"), size]), 0),
@@ -189,32 +249,80 @@ const subjectOf = pipe([
   derSequence,
 ]);
 
+const subjectForDomain = switchCase([
+  lte(size, 64),
+  subjectOf,
+  () => derSequence([]),
+]);
+
 const spkiOf = pipe([createPublicKey, callProp("export", { type: "spki", format: "der" })]);
 
-// Creates a PKCS#10 CSR with Subject CN and SAN dNSName extensions
+const stripWildcard = switchCase([
+  callProp("startsWith", "*."),
+  callProp("slice", 2),
+  identity,
+]);
+
+const toAsciiDomain = switchCase([
+  callProp("startsWith", "*."),
+  pipe([
+    callProp("slice", 2),
+    assertCond(and([not(isEmpty), not(callProp("includes", "*"))]), "Invalid wildcard domain."),
+    domainToASCII,
+    assertCond(not(isEmpty), "Invalid domain name."),
+    prepend("*."),
+  ]),
+  pipe([
+    domainToASCII,
+    assertCond(not(isEmpty), "Invalid domain name."),
+  ]),
+]);
+
+const isValidAsciiDomain = and([
+  gt(size, 0),
+  lte(size, 253),
+  pipe([
+    stripWildcard,
+    callProp("split", "."),
+    every((label) => DNS_LABEL_RE.test(label)),
+  ]),
+]);
+
+const normalizeDomain = pipe([
+  assertCond(and([isString, not(isEmpty), not((d) => /\s|\0/.test(d))]), "Invalid domain name."),
+  toAsciiDomain,
+  assertCond(isValidAsciiDomain, "Invalid domain name."),
+]);
+
+// Creates a PKCS#10 CSR with Subject CN (when <= 64 chars) and SAN dNSName extensions
 export const createCsr = ({ domains, domainKey }) =>
   pipe(
-    domains,
+    Promise.resolve(domains),
     [
-      switchCase([
-        gt(size, 0),
-        () => privateKeyOf(domainKey),
-        () => Promise.reject(new Error("At least one domain is required to create a CSR.")),
-      ]),
-      (key) => ({
-        key,
-        infoDer: derSequence([
-          derZeroInteger,
-          subjectOf(domains[0]),
-          spkiOf(key),
-          sanExtensionOf(domains),
-        ]),
+      assertCond(
+        and([Array.isArray, gt(size, 0)]),
+        "At least one domain is required to create a CSR.",
+      ),
+      map(normalizeDomain),
+      (normalizedDomains) => ({
+        normalizedDomains,
+        key: privateKeyOf(domainKey),
+      }),
+      assign({ spec: pipe([get("key"), keySpecOf]) }),
+      assign({
+        infoDer: ({ normalizedDomains, key }) =>
+          derSequence([
+            derZeroInteger,
+            subjectForDomain(normalizedDomains[0]),
+            spkiOf(key),
+            sanExtensionOf(normalizedDomains),
+          ]),
       }),
       assign({
-        der: ({ infoDer, key }) =>
-          pipe(sign("sha256", infoDer, key), [
+        der: ({ infoDer, key, spec }) =>
+          pipe(sign(spec.hash, infoDer, key), [
             derBitString,
-            (sig) => [infoDer, csrAlgIdOf(key), sig],
+            (sig) => [infoDer, csrAlgIdOf(spec), sig],
             derSequence,
           ]),
       }),
@@ -228,13 +336,26 @@ export const createCsr = ({ domains, domainKey }) =>
 
 // Extracts the leaf certificate from a PEM chain and encodes its DER as base64url
 export const pemToLeafDerBase64Url = pipe([
-  callProp("split", "-----END CERTIFICATE-----"),
-  get(0),
+  assertCond(
+    and([
+      isString,
+      callProp("includes", "-----BEGIN CERTIFICATE-----"),
+      callProp("includes", "-----END CERTIFICATE-----"),
+    ]),
+    "Invalid PEM certificate.",
+  ),
   callProp("split", "-----BEGIN CERTIFICATE-----"),
   get(1),
+  assertCond(
+    and([isString, callProp("includes", "-----END CERTIFICATE-----")]),
+    "Invalid PEM certificate.",
+  ),
+  callProp("split", "-----END CERTIFICATE-----"),
+  get(0),
   callProp("split", "\n"),
   map(callProp("trim")),
   callProp("join", ""),
+  assertCond(not(isEmpty), "Invalid PEM certificate."),
   (base64) => Buffer.from(base64, "base64"),
   toBase64Url,
 ]);
