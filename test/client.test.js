@@ -227,7 +227,12 @@ async function startMockAcme(context, { failChallengeFor, injectBadNonceOn = [] 
 
 test("obtainCertificate completes full http-01 flow for multiple domains", async (context) => {
   const { directoryUrl } = await startMockAcme(context);
-  const client = createAcmeClient({ directoryUrl, pollIntervalMs: 1 });
+  const client = await createAcmeClient({ directoryUrl, pollIntervalMs: 1 });
+  assert.ok(client.directory.newNonce);
+  assert.ok(client.directory.newAccount);
+  assert.ok(client.directory.newOrder);
+  assert.ok(client.directory.revokeCert);
+  assert.equal(client.getDirectory(), client.directory);
   const accountKey = generateAccountKey();
   const domainKey = generateDomainKey();
 
@@ -266,7 +271,7 @@ test("obtainCertificate completes full http-01 flow for multiple domains", async
 
 test("obtainCertificate completes dns-01 challenge flow and generates a key when omitted", async (context) => {
   const { directoryUrl } = await startMockAcme(context);
-  const client = createAcmeClient({ directoryUrl, pollIntervalMs: 1 });
+  const client = await createAcmeClient({ directoryUrl, pollIntervalMs: 1 });
   const accountKey = generateAccountKey();
   const { url: accountUrl } = await client.createAccount({ accountKey });
 
@@ -289,7 +294,7 @@ test("obtainCertificate completes dns-01 challenge flow and generates a key when
 
 test("client automatically retries once on badNonce", async (context) => {
   const { directoryUrl } = await startMockAcme(context, { injectBadNonceOn: ["/new-order"] });
-  const client = createAcmeClient({ directoryUrl, pollIntervalMs: 1 });
+  const client = await createAcmeClient({ directoryUrl, pollIntervalMs: 1 });
   const accountKey = generateAccountKey();
   const { url: accountUrl } = await client.createAccount({ accountKey });
 
@@ -303,7 +308,7 @@ test("client automatically retries once on badNonce", async (context) => {
 
 test("obtainCertificate cleans up challenges and rejects when authorization fails", async (context) => {
   const { directoryUrl } = await startMockAcme(context, { failChallengeFor: "bad.example" });
-  const client = createAcmeClient({ directoryUrl, pollIntervalMs: 1 });
+  const client = await createAcmeClient({ directoryUrl, pollIntervalMs: 1 });
   const accountKey = generateAccountKey();
   const { url: accountUrl } = await client.createAccount({ accountKey });
 
@@ -323,7 +328,7 @@ test("obtainCertificate cleans up challenges and rejects when authorization fail
 
 test("revokeCertificate sends leaf DER base64url to revokeCert endpoint", async (context) => {
   const { directoryUrl, revocations } = await startMockAcme(context);
-  const client = createAcmeClient({ directoryUrl, pollIntervalMs: 1 });
+  const client = await createAcmeClient({ directoryUrl, pollIntervalMs: 1 });
   const accountKey = generateAccountKey();
   const { url: accountUrl } = await client.createAccount({ accountKey });
 

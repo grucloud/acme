@@ -12,7 +12,7 @@ import {
   keyAuthorization,
   pemToLeafDerBase64Url,
 } from "./crypto.js";
-import { createTransport } from "./http.js";
+import { createTransport, fetchDirectory } from "./http.js";
 
 const { and, assign, eq, get, gt, map, not, pipe, switchCase, tap, tryCatch } = rubico;
 
@@ -76,14 +76,14 @@ const retryDelayMs = (defaultMs) =>
     ]),
   ]);
 
-// Creates an RFC 8555 ACME v2 client without classes
-export const createAcmeClient = ({
-  directoryUrl = LETS_ENCRYPT_STAGING,
+// Builds an RFC 8555 ACME v2 client from a resolved directory (no classes)
+const buildClient = ({
+  directory,
   fetch = globalThis.fetch,
   pollIntervalMs = 1000,
   maxPollAttempts = 30,
-} = {}) => {
-  const { getDirectory, signedPost } = createTransport({ directoryUrl, fetch });
+}) => {
+  const { signedPost } = createTransport({ directory, fetch });
 
   const createAccount = ({
     accountKey,
@@ -92,41 +92,31 @@ export const createAcmeClient = ({
     onlyReturnExisting = false,
   }) =>
     pipe(
-      { accountKey, contact, termsOfServiceAgreed, onlyReturnExisting },
-      [
-        assign({ url: pipe([getDirectory, get("newAccount")]) }),
-        ({ url, accountKey: key, contact: emails, termsOfServiceAgreed: agreed, onlyReturnExisting: existingOnly }) =>
-          signedPost({
-            url,
-            accountKey: key,
-            payload: {
-              contact: emails,
-              termsOfServiceAgreed: agreed,
-              ...(existingOnly ? { onlyReturnExisting: true } : {}),
-            },
-          }),
-        ({ headers, body }) => ({ url: headers.location, account: body }),
-      ],
+      signedPost({
+        url: directory.newAccount,
+        accountKey,
+        payload: {
+          contact,
+          termsOfServiceAgreed,
+          ...(onlyReturnExisting ? { onlyReturnExisting: true } : {}),
+        },
+      }),
+      [({ headers, body }) => ({ url: headers.location, account: body })],
     );
 
   const createOrder = ({ accountKey, accountUrl, domains, notBefore, notAfter }) =>
     pipe(
-      { accountKey, accountUrl, domains, notBefore, notAfter },
-      [
-        assign({ url: pipe([getDirectory, get("newOrder")]) }),
-        ({ url, accountKey: key, accountUrl: kid, domains: list, notBefore: start, notAfter: end }) =>
-          signedPost({
-            url,
-            accountKey: key,
-            accountUrl: kid,
-            payload: {
-              identifiers: pipe(list, [map((value) => ({ type: "dns", value }))]),
-              ...(start ? { notBefore: start } : {}),
-              ...(end ? { notAfter: end } : {}),
-            },
-          }),
-        ({ headers, body }) => ({ url: headers.location, order: body }),
-      ],
+      signedPost({
+        url: directory.newOrder,
+        accountKey,
+        accountUrl,
+        payload: {
+          identifiers: pipe(domains, [map((value) => ({ type: "dns", value }))]),
+          ...(notBefore ? { notBefore } : {}),
+          ...(notAfter ? { notAfter } : {}),
+        },
+      }),
+      [({ headers, body }) => ({ url: headers.location, order: body })],
     );
 
   const getOrder = ({ accountKey, accountUrl, orderUrl }) =>
@@ -211,21 +201,16 @@ export const createAcmeClient = ({
 
   const revokeCertificate = ({ accountKey, accountUrl, certificatePem, reason }) =>
     pipe(
-      { accountKey, accountUrl, certificatePem, reason },
-      [
-        assign({ url: pipe([getDirectory, get("revokeCert")]) }),
-        ({ url, accountKey: key, accountUrl: kid, certificatePem: pem, reason: code }) =>
-          signedPost({
-            url,
-            accountKey: key,
-            accountUrl: kid,
-            payload: {
-              certificate: pemToLeafDerBase64Url(pem),
-              ...(code !== undefined ? { reason: code } : {}),
-            },
-          }),
-        ({ status }) => ({ status }),
-      ],
+      signedPost({
+        url: directory.revokeCert,
+        accountKey,
+        accountUrl,
+        payload: {
+          certificate: pemToLeafDerBase64Url(certificatePem),
+          ...(reason !== undefined ? { reason } : {}),
+        },
+      }),
+      [({ status }) => ({ status })],
     );
 
   const runChallengeWithCleanup = ({ accountKey, accountUrl, challengeInfo, authzUrl, onChallenge, onChallengeCleanup }) =>
@@ -377,7 +362,8 @@ export const createAcmeClient = ({
     );
 
   return {
-    getDirectory,
+    directory,
+    getDirectory: () => directory,
     createAccount,
     createOrder,
     getOrder,
@@ -392,3 +378,23 @@ export const createAcmeClient = ({
     obtainCertificate,
   };
 };
+
+// Fetches the ACME directory upfront (unless supplied) and builds an RFC 8555 client
+export const createAcmeClient = ({
+  directoryUrl = LETS_ENCRYPT_STAGING,
+  directory,
+  fetch = globalThis.fetch,
+  pollIntervalMs = 1000,
+  maxPollAttempts = 30,
+} = {}) =>
+  pipe(
+    directory,
+    [
+      switchCase([
+        Boolean,
+        identity,
+        () => fetchDirectory({ directoryUrl, fetch }),
+      ]),
+      (resolved) => buildClient({ directory: resolved, fetch, pollIntervalMs, maxPollAttempts }),
+    ],
+  );

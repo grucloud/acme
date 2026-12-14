@@ -23,16 +23,15 @@ const parseBody = switchCase([
   pipe([get("text"), tryCatch(JSON.parse, (_err, raw) => raw)]),
 ]);
 
-const acmeErrorOf = ({ status, body }) =>
-  Object.assign(
-    new Error(body?.detail ?? `ACME request failed with status ${status}`),
-    {
-      status,
-      type: body?.type,
-      detail: body?.detail,
-      subproblems: body?.subproblems,
-    },
-  );
+const acmeErrorOf = ({ status, ...result }) =>
+  pipe(result, [
+    get("body", {}),
+    assign({
+      message: get("detail", `ACME request failed with status ${status}`),
+    }),
+    ({ message, type, detail, subproblems }) =>
+      Object.assign(new Error(message), { status, type, detail, subproblems }),
+  ]);
 
 const readResponse = pipe([
   all({
@@ -46,40 +45,23 @@ const readResponse = pipe([
   pick(["ok", "status", "headers", "body"]),
 ]);
 
-// Creates a stateful ACME HTTP transport backed by closures (no classes)
-export const createTransport = ({ directoryUrl, fetch = globalThis.fetch }) => {
-  const state = {
-    nonce: "",
-    directoryPromise: undefined,
-  };
-
-  const fetchDirectory = pipe([
-    () => fetch(directoryUrl, { headers: { Accept: "application/json" } }),
-    switchCase([
-      get("ok"),
-      callProp("json"),
-      (response) => Promise.reject(new Error(`Failed to fetch ACME directory (${response.status})`)),
-    ]),
-  ]);
-
-  const getDirectory = () =>
-    pipe(state, [
+// Fetches the RFC 8555 ACME directory document
+export const fetchDirectory = ({ directoryUrl, fetch = globalThis.fetch }) =>
+  pipe(
+    directoryUrl,
+    [
+      (url) => fetch(url, { headers: { Accept: "application/json" } }),
       switchCase([
-        get("directoryPromise"),
-        get("directoryPromise"),
-        pipe([
-          () => {
-            const pending = fetchDirectory();
-            state.directoryPromise = pending;
-            return pending;
-          },
-          tryCatch(identity, (error) => {
-            state.directoryPromise = undefined;
-            return Promise.reject(error);
-          }),
-        ]),
+        get("ok"),
+        callProp("json"),
+        (response) => Promise.reject(new Error(`Failed to fetch ACME directory (${response.status})`)),
       ]),
-    ]);
+    ],
+  );
+
+// Creates a stateful ACME HTTP transport backed by closures (no classes)
+export const createTransport = ({ directory, fetch = globalThis.fetch }) => {
+  const state = { nonce: "" };
 
   const consumeCachedNonce = (target) => {
     const cached = target.nonce;
@@ -94,24 +76,27 @@ export const createTransport = ({ directoryUrl, fetch = globalThis.fetch }) => {
     },
   );
 
-  const fetchFreshNonce = pipe([
-    getDirectory,
-    get("newNonce"),
-    (url) => fetch(url, { method: "HEAD" }),
-    switchCase([
-      get("ok"),
-      pipe([
-        headersOf,
-        get("replay-nonce", ""),
+  const fetchFreshNonce = () =>
+    pipe(
+      directory,
+      [
+        get("newNonce"),
+        (url) => fetch(url, { method: "HEAD" }),
         switchCase([
-          not(isEmpty),
-          identity,
-          () => Promise.reject(new Error("ACME server did not return a Replay-Nonce header.")),
+          get("ok"),
+          pipe([
+            headersOf,
+            get("replay-nonce", ""),
+            switchCase([
+              not(isEmpty),
+              identity,
+              () => Promise.reject(new Error("ACME server did not return a Replay-Nonce header.")),
+            ]),
+          ]),
+          (response) => Promise.reject(new Error(`Failed to fetch ACME nonce (${response.status})`)),
         ]),
-      ]),
-      (response) => Promise.reject(new Error(`Failed to fetch ACME nonce (${response.status})`)),
-    ]),
-  ]);
+      ],
+    );
 
   const getNonce = () =>
     pipe(state, [
@@ -166,5 +151,5 @@ export const createTransport = ({ directoryUrl, fetch = globalThis.fetch }) => {
       ],
     );
 
-  return { getDirectory, getNonce, signedPost };
+  return { getNonce, signedPost };
 };

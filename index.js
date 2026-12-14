@@ -4,6 +4,8 @@ export {
   LETS_ENCRYPT_STAGING,
 } from "./client.js";
 
+export { fetchDirectory } from "./http.js";
+
 export {
   createCsr,
   dns01Value,
