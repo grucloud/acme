@@ -6,11 +6,13 @@ import callProp from "rubico/x/callProp.js";
 import identity from "rubico/x/identity.js";
 import isEmpty from "rubico/x/isEmpty.js";
 import isIn from "rubico/x/isIn.js";
+import isObject from "rubico/x/isObject.js";
 import isString from "rubico/x/isString.js";
 import prepend from "rubico/x/prepend.js";
 import size from "rubico/x/size.js";
+import uniq from "rubico/x/uniq.js";
 
-const { all, and, assign, eq, every, get, gt, gte, lt, lte, map, not, pipe, switchCase, tap } = rubico;
+const { all, and, assign, eq, every, get, gt, gte, lt, lte, map, not, or, pipe, switchCase, tap } = rubico;
 
 const TOKEN_RE = /^[A-Za-z0-9_-]+$/;
 const DNS_LABEL_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
@@ -80,11 +82,13 @@ export const publicJwkOf = pipe([
 // Computes the RFC 7638 SHA-256 JWK thumbprint
 export const jwkThumbprint = pipe([publicJwkOf, JSON.stringify, sha256Base64Url]);
 
+export const isBase64UrlToken = and([isString, (token) => TOKEN_RE.test(token)]);
+
 // Validates RFC 8555 challenge token base64url characters to prevent path traversal
-export const validateToken = assertCond(
-  and([isString, (token) => TOKEN_RE.test(token)]),
-  "Invalid ACME challenge token.",
-);
+export const validateToken = assertCond(isBase64UrlToken, "Invalid ACME challenge token.");
+
+// Validates RFC 8555 Replay-Nonce base64url characters
+export const validateNonce = assertCond(isBase64UrlToken, "Invalid ACME Replay-Nonce.");
 
 // Computes keyAuthorization = token + "." + thumbprint (RFC 8555 §8.1)
 export const keyAuthorization = ({ token, accountKey }) =>
@@ -156,11 +160,20 @@ const keySpecOf = pipe([
 const jwsSignBytes = ({ key, spec, data }) =>
   sign(spec.hash, data, spec.isEc ? { key, dsaEncoding: "ieee-p1363" } : key);
 
+const validateJwsUrl = assertCond(and([isString, not(isEmpty)]), "Invalid JWS url.");
+const validateJwsPayload = assertCond(
+  or([eq(identity, ""), isObject]),
+  "Invalid JWS payload; expected object or empty string.",
+);
+
 // Signs a flattened JSON Web Signature request body (RFC 8555 §6.2)
 export const signJws = ({ payload, url, nonce, accountKey, accountUrl }) =>
   pipe(
     accountKey,
     [
+      tap(() => validateNonce(nonce)),
+      tap(() => validateJwsUrl(url)),
+      tap(() => validateJwsPayload(payload)),
       privateKeyOf,
       (key) => ({ key }),
       assign({ spec: pipe([get("key"), keySpecOf]) }),
@@ -270,11 +283,13 @@ const toAsciiDomain = switchCase([
     assertCond(and([not(isEmpty), not(callProp("includes", "*"))]), "Invalid wildcard domain."),
     domainToASCII,
     assertCond(not(isEmpty), "Invalid domain name."),
+    callProp("toLowerCase"),
     prepend("*."),
   ]),
   pipe([
     domainToASCII,
     assertCond(not(isEmpty), "Invalid domain name."),
+    callProp("toLowerCase"),
   ]),
 ]);
 
@@ -288,10 +303,20 @@ const isValidAsciiDomain = and([
   ]),
 ]);
 
-const normalizeDomain = pipe([
+export const normalizeDomain = pipe([
   assertCond(and([isString, not(isEmpty), not((d) => /\s|\0/.test(d))]), "Invalid domain name."),
+  callProp("toLowerCase"),
   toAsciiDomain,
   assertCond(isValidAsciiDomain, "Invalid domain name."),
+]);
+
+export const normalizeDomains = pipe([
+  assertCond(
+    and([Array.isArray, gt(size, 0)]),
+    "At least one domain is required to create an order or CSR.",
+  ),
+  map(normalizeDomain),
+  uniq,
 ]);
 
 // Creates a PKCS#10 CSR with Subject CN (when <= 64 chars) and SAN dNSName extensions
@@ -299,11 +324,7 @@ export const createCsr = ({ domains, domainKey }) =>
   pipe(
     Promise.resolve(domains),
     [
-      assertCond(
-        and([Array.isArray, gt(size, 0)]),
-        "At least one domain is required to create a CSR.",
-      ),
-      map(normalizeDomain),
+      normalizeDomains,
       (normalizedDomains) => ({
         normalizedDomains,
         key: privateKeyOf(domainKey),
@@ -334,6 +355,8 @@ export const createCsr = ({ domains, domainKey }) =>
     ],
   );
 
+const isCanonicalBase64 = (base64) => Buffer.from(base64, "base64").toString("base64") === base64;
+
 // Extracts the leaf certificate from a PEM chain and encodes its DER as base64url
 export const pemToLeafDerBase64Url = pipe([
   assertCond(
@@ -355,7 +378,8 @@ export const pemToLeafDerBase64Url = pipe([
   callProp("split", "\n"),
   map(callProp("trim")),
   callProp("join", ""),
-  assertCond(not(isEmpty), "Invalid PEM certificate."),
+  assertCond(and([not(isEmpty), isCanonicalBase64]), "Invalid PEM certificate."),
   (base64) => Buffer.from(base64, "base64"),
+  assertCond(gt(size, 0), "Invalid PEM certificate."),
   toBase64Url,
 ]);

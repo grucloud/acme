@@ -38,3 +38,23 @@ test("generateCoverageHtml renders index.html and per-file coverage HTML", (cont
   assert.match(indexHtml, /sample\.js/);
   assert.match(fileHtml, /export const x = 1;/);
 });
+
+test("generateCoverageHtml encodes special filename hrefs, escapes single quotes, and fixes nested back-links", (context) => {
+  const tempRoot = mkdtempSync(join(tmpdir(), "acme-cov-nested-"));
+  context.after(() => rmSync(tempRoot, { recursive: true, force: true }));
+
+  mkdirSync(join(tempRoot, "src"), { recursive: true });
+  writeFileSync(join(tempRoot, "src", "sub#1's.js"), "export const s = 'hi';\n");
+  writeFileSync(
+    join(tempRoot, "coverage.lcov"),
+    "SF:src/sub#1's.js\nDA:1,1\nLF:1\nLH:1\nFNF:1\nFNH:1\nBRF:0\nBRH:0\nend_of_record\n",
+  );
+
+  const indexPath = generateCoverageHtml({ rootDir: tempRoot });
+  const indexHtml = readFileSync(indexPath, "utf8");
+  const fileHtml = readFileSync(join(tempRoot, "coverage", "src", "sub#1's.js.html"), "utf8");
+
+  assert.match(indexHtml, /href="src\/sub%231(?:%27|&#39;)s\.js\.html"/);
+  assert.match(fileHtml, /href="\.\.\/index\.html"/);
+  assert.match(fileHtml, /&#39;hi&#39;/);
+});

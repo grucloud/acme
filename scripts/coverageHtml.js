@@ -37,6 +37,15 @@ const escapeHtml = pipe([
   callProp("replaceAll", "<", "&lt;"),
   callProp("replaceAll", ">", "&gt;"),
   callProp("replaceAll", '"', "&quot;"),
+  callProp("replaceAll", "'", "&#39;"),
+]);
+
+const encodeHrefPath = pipe([
+  callProp("replaceAll", "\\", "/"),
+  callProp("split", "/"),
+  map(encodeURIComponent),
+  callProp("join", "/"),
+  escapeHtml,
 ]);
 
 const pct = pipe([
@@ -48,9 +57,9 @@ const pct = pipe([
 ]);
 
 const toneOf = switchCase([
-  lt((value) => value, 80),
+  lt(identity, 80),
   () => "low",
-  lt((value) => value, 95),
+  lt(identity, 95),
   () => "mid",
   () => "high",
 ]);
@@ -124,8 +133,10 @@ const metricCell = ({ hit, found }) => {
   return `<td><span class="pill" data-tone="${toneOf(ratio)}">${ratio.toFixed(2)}%</span><span class="count">${hit}/${found}</span></td>`;
 };
 
-const renderFilePage = ({ rootDir, outDir }) => (record) =>
-  pipe(
+const renderFilePage = ({ rootDir, outDir }) => (record) => {
+  const target = safeResolve(outDir)(`${record.file}.html`);
+  const backHref = encodeHrefPath(relative(dirname(target), resolve(outDir, "index.html")));
+  return pipe(
     record.file,
     [
       safeResolve(rootDir),
@@ -144,18 +155,18 @@ const renderFilePage = ({ rootDir, outDir }) => (record) =>
       (rows) => `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>${escapeHtml(record.file)} — Coverage</title><style>${baseCss}</style></head>
 <body><main>
-  <a class="back" href="index.html">← All files</a>
+  <a class="back" href="${backHref}">← All files</a>
   <h1>${escapeHtml(record.file)}</h1>
   <p class="meta">Lines ${pct({ hit: record.lh, found: record.lf }).toFixed(2)}% (${record.lh}/${record.lf}) · Branches ${pct({ hit: record.brh, found: record.brf }).toFixed(2)}% (${record.brh}/${record.brf}) · Functions ${pct({ hit: record.fnh, found: record.fnf }).toFixed(2)}% (${record.fnh}/${record.fnf})</p>
   <div class="card"><table class="source"><tbody>${rows}</tbody></table></div>
 </main></body></html>`,
       tap((html) => {
-        const target = safeResolve(outDir)(`${record.file}.html`);
         mkdirSync(dirname(target), { recursive: true });
         writeFileSync(target, html);
       }),
     ],
   );
+};
 
 const totalsOf = reduce(
   (acc, r) => ({
@@ -176,7 +187,7 @@ const renderIndexPage = ({ outDir, packageName }) => (records) =>
       all({
         rows: map(
           (r) =>
-            `<tr><td><a href="${escapeHtml(r.file)}.html">${escapeHtml(r.file)}</a></td>${metricCell({ hit: r.lh, found: r.lf })}${metricCell({ hit: r.brh, found: r.brf })}${metricCell({ hit: r.fnh, found: r.fnf })}</tr>`,
+            `<tr><td><a href="${encodeHrefPath(`${r.file}.html`)}">${escapeHtml(r.file)}</a></td>${metricCell({ hit: r.lh, found: r.lf })}${metricCell({ hit: r.brh, found: r.brf })}${metricCell({ hit: r.fnh, found: r.fnf })}</tr>`,
         ),
         totals: totalsOf,
       }),

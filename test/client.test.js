@@ -29,6 +29,9 @@ async function startMockAcme(
     errorResponseOn = {},
     redirectOn = [],
     stallOn = [],
+    overrideAccountLocation,
+    overrideOrderLocation,
+    injectReplayNonce,
   } = {},
 ) {
   let nonceSeq = 0;
@@ -126,7 +129,10 @@ async function startMockAcme(
     }
 
     if (req.method === "HEAD" && req.url === "/new-nonce") {
-      res.writeHead(200, { "Replay-Nonce": nextNonce(), "Cache-Control": "no-store" });
+      res.writeHead(200, {
+        "Replay-Nonce": injectReplayNonce ?? nextNonce(),
+        "Cache-Control": "no-store",
+      });
       res.end();
       return;
     }
@@ -150,7 +156,8 @@ async function startMockAcme(
       const accountUrl = `${baseUrl}/acct/${++accountSeq}`;
       const account = { status: "valid", contact: payload.contact ?? [], orders: `${accountUrl}/orders` };
       accounts.set(accountUrl, { account, publicKey });
-      const extraHeaders = omitLocationOn.includes("/new-account") ? {} : { Location: accountUrl };
+      const locationValue = overrideAccountLocation ?? accountUrl;
+      const extraHeaders = omitLocationOn.includes("/new-account") ? {} : { Location: locationValue };
       sendJson(res, 201, account, extraHeaders);
       return;
     }
@@ -183,7 +190,8 @@ async function startMockAcme(
         finalize: overrideFinalizeUrl ?? `${orderUrl}/finalize`,
       };
       orders.set(orderUrl, { order, polls: 0, readyPolls: 0, finalized: false, certUrl: `${baseUrl}/cert/${id}` });
-      const extraHeaders = omitLocationOn.includes("/new-order") ? {} : { Location: orderUrl };
+      const locationValue = overrideOrderLocation ?? orderUrl;
+      const extraHeaders = omitLocationOn.includes("/new-order") ? {} : { Location: locationValue };
       sendJson(res, 201, order, extraHeaders);
       return;
     }
@@ -612,4 +620,165 @@ test("supports HTTP-date format in Retry-After header", async (context) => {
   });
   assert.equal(result.order.status, "valid");
   assert.ok(Date.now() - start < 500);
+});
+
+test("rejects directory without valid newNonce origin and URLs with embedded credentials", async () => {
+  const mockFetch = async () => {
+    throw new Error("fetch should not be called");
+  };
+  await assert.rejects(
+    () =>
+      createAcmeClient({
+        directory: { newAccount: "http://127.0.0.1:9999/new-account" },
+        fetch: mockFetch,
+      }),
+    /directory|origin|newNonce/i,
+  );
+  await assert.rejects(
+    () =>
+      createAcmeClient({
+        directoryUrl: "https://user:secret@acme.example/directory",
+        fetch: mockFetch,
+      }),
+    /credentials/i,
+  );
+});
+
+test("enforces maxResponseBytes limit and rejects malformed Replay-Nonce headers", async (context) => {
+  const { directoryUrl } = await startMockAcme(context, {
+    errorResponseOn: {
+      "/directory": {
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ pad: "x".repeat(512) }),
+      },
+    },
+  });
+  await assert.rejects(
+    () => createAcmeClient({ directoryUrl, maxResponseBytes: 64 }),
+    /exceeds|too large|size/i,
+  );
+
+  const { directoryUrl: badNonceDir } = await startMockAcme(context, {
+    injectReplayNonce: "bad nonce with spaces!",
+  });
+  const badNonceClient = await createAcmeClient({ directoryUrl: badNonceDir, pollIntervalMs: 1 });
+  const accountKey = generateAccountKey();
+  await assert.rejects(() => badNonceClient.createAccount({ accountKey }), /nonce/i);
+});
+
+test("validates cross-origin Location headers and resolves relative Location paths", async (context) => {
+  const accountKey = generateAccountKey();
+
+  const { directoryUrl: evilLocDir } = await startMockAcme(context, {
+    overrideAccountLocation: "https://evil.example/acct/1",
+  });
+  const evilClient = await createAcmeClient({ directoryUrl: evilLocDir, pollIntervalMs: 1 });
+  await assert.rejects(() => evilClient.createAccount({ accountKey }), /origin/i);
+
+  const { directoryUrl: relLocDir, baseUrl } = await startMockAcme(context, {
+    overrideAccountLocation: "/acct/1",
+    overrideOrderLocation: "/order/1",
+  });
+  const relClient = await createAcmeClient({ directoryUrl: relLocDir, pollIntervalMs: 1 });
+  const { url: accountUrl } = await relClient.createAccount({ accountKey });
+  assert.equal(accountUrl, `${baseUrl}/acct/1`);
+  const { url: orderUrl } = await relClient.createOrder({
+    accountKey,
+    accountUrl,
+    domains: ["relative.example"],
+  });
+  assert.equal(orderUrl, `${baseUrl}/order/1`);
+});
+
+test("createOrder normalizes Unicode and uppercase domains to deduplicated Punycode identifiers", async (context) => {
+  const { directoryUrl } = await startMockAcme(context);
+  const client = await createAcmeClient({ directoryUrl, pollIntervalMs: 1 });
+  const accountKey = generateAccountKey();
+  const { url: accountUrl } = await client.createAccount({ accountKey });
+
+  const { order } = await client.createOrder({
+    accountKey,
+    accountUrl,
+    domains: ["BÜCHER.EXAMPLE", "bücher.example"],
+  });
+  assert.deepEqual(order.identifiers, [{ type: "dns", value: "xn--bcher-kva.example" }]);
+});
+
+test("revokeCertificate rejects asynchronously on bad PEM/reason and supports domainKey JWK revocation", async (context) => {
+  const { directoryUrl, revocations } = await startMockAcme(context);
+  const client = await createAcmeClient({ directoryUrl, pollIntervalMs: 1 });
+  const accountKey = generateAccountKey();
+  const { url: accountUrl } = await client.createAccount({ accountKey });
+
+  const badCall = client.revokeCertificate({
+    accountKey,
+    accountUrl,
+    certificatePem: "not-a-pem",
+  });
+  assert.equal(badCall instanceof Promise, true);
+  await assert.rejects(() => badCall, /Invalid PEM/);
+
+  const leafBytes = Buffer.from("domain-key-revocation-der");
+  const pem = `-----BEGIN CERTIFICATE-----\n${leafBytes.toString("base64")}\n-----END CERTIFICATE-----\n`;
+
+  await assert.rejects(
+    () => client.revokeCertificate({ accountKey, accountUrl, certificatePem: pem, reason: 7 }),
+    /reason/i,
+  );
+
+  const domainKey = generateDomainKey();
+  const res = await client.revokeCertificate({
+    accountKey: domainKey,
+    certificatePem: pem,
+    reason: 1,
+  });
+  assert.equal(res.status, 200);
+  assert.deepEqual(revocations, [{ certificate: leafBytes.toString("base64url"), reason: 1 }]);
+});
+
+test("runs onChallengeCleanup when onChallenge throws and guards maxPollAttempts <= 0", async (context) => {
+  const { directoryUrl } = await startMockAcme(context, { pollsBeforeValid: 3 });
+  const client = await createAcmeClient({ directoryUrl, pollIntervalMs: 1 });
+  const accountKey = generateAccountKey();
+  const { url: accountUrl } = await client.createAccount({ accountKey });
+
+  const cleaned = [];
+  await assert.rejects(
+    () =>
+      client.obtainCertificate({
+        accountKey,
+        accountUrl,
+        domains: ["hookfail.example"],
+        onChallenge: () => Promise.reject(new Error("DNS provider API failed")),
+        onChallengeCleanup: ({ domain }) => cleaned.push(domain),
+      }),
+    /DNS provider API failed/,
+  );
+  assert.deepEqual(cleaned, ["hookfail.example"]);
+
+  let postCount = 0;
+  const guardedFetch = (url, init) => {
+    postCount += 1;
+    if (postCount > 12) {
+      return Promise.reject(new Error("infinite poll recursion"));
+    }
+    return globalThis.fetch(url, init);
+  };
+  const zeroPollClient = await createAcmeClient({
+    directoryUrl,
+    fetch: guardedFetch,
+    pollIntervalMs: 1,
+    maxPollAttempts: 0,
+  });
+  await assert.rejects(
+    () =>
+      zeroPollClient.obtainCertificate({
+        accountKey,
+        accountUrl,
+        domains: ["zeropoll.example"],
+        onChallenge: () => {},
+      }),
+    /timed out/i,
+  );
 });

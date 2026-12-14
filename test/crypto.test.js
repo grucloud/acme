@@ -252,3 +252,28 @@ test("createCsr consistently returns a Promise", async () => {
   assert.ok(csr.base64url);
   assert.ok(csr.pem);
 });
+
+test("pemToLeafDerBase64Url rejects corrupt non-base64 content inside PEM markers", () => {
+  const corruptPem = "-----BEGIN CERTIFICATE-----\n!!!not-base64!!!\n-----END CERTIFICATE-----\n";
+  assert.throws(() => pemToLeafDerBase64Url(corruptPem), /Invalid PEM/);
+});
+
+test("signJws rejects empty or malformed nonce, empty url, and undefined payload", () => {
+  const accountKey = generateAccountKey();
+  assert.throws(
+    () => signJws({ payload: {}, url: "https://acme.example/acct", nonce: "", accountKey }),
+    /nonce/i,
+  );
+  assert.throws(
+    () => signJws({ payload: {}, url: "https://acme.example/acct", nonce: "bad nonce!", accountKey }),
+    /nonce/i,
+  );
+  assert.throws(
+    () => signJws({ payload: {}, url: "", nonce: "nonce-1", accountKey }),
+    /url/i,
+  );
+  assert.throws(
+    () => signJws({ payload: undefined, url: "https://acme.example/acct", nonce: "nonce-1", accountKey }),
+    /payload/i,
+  );
+});

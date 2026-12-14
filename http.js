@@ -5,21 +5,46 @@ import isEmpty from "rubico/x/isEmpty.js";
 import isIn from "rubico/x/isIn.js";
 import isObject from "rubico/x/isObject.js";
 import isString from "rubico/x/isString.js";
-import { signJws } from "./crypto.js";
+import size from "rubico/x/size.js";
+import { isBase64UrlToken, signJws } from "./crypto.js";
 
-const { all, and, assign, eq, get, gt, not, or, pick, pipe, switchCase, tap, tryCatch } = rubico;
+const { all, and, assign, eq, get, gt, gte, not, or, pick, pipe, reduce, switchCase, tap, tryCatch } = rubico;
 
 const BAD_NONCE_TYPE = "urn:ietf:params:acme:error:badNonce";
 const DEFAULT_TIMEOUT_MS = 30000;
+const DEFAULT_MAX_RESPONSE_BYTES = 1048576;
+const MAX_CACHED_NONCES = 32;
 
 const reject = (error) => Promise.reject(error);
 
+const isHttpProtocol = isIn(["http:", "https:"]);
+const isLoopbackHost = isIn(["127.0.0.1", "localhost", "::1", "[::1]"]);
+
 export const originOf = tryCatch(
-  (rawUrl) => new URL(rawUrl).origin,
+  pipe([
+    (rawUrl) => new URL(rawUrl),
+    switchCase([
+      pipe([get("protocol"), isHttpProtocol]),
+      get("origin"),
+      () => undefined,
+    ]),
+  ]),
   () => undefined,
 );
 
-const isLoopbackHost = isIn(["127.0.0.1", "localhost", "::1", "[::1]"]);
+const hasNoCredentials = and([
+  pipe([get("username"), isEmpty]),
+  pipe([get("password"), isEmpty]),
+]);
+
+const urlErrorOf = ({ allowedOrigin }) =>
+  switchCase([
+    not(hasNoCredentials),
+    (parsed) => new Error(`Refusing ACME URL with embedded credentials: ${parsed.origin}`),
+    and([() => Boolean(allowedOrigin), not(eq(get("origin"), allowedOrigin))]),
+    (parsed) => new Error(`Refusing cross-origin ACME URL ${parsed.href} (expected origin ${allowedOrigin})`),
+    (parsed) => new Error(`Refusing insecure non-HTTPS ACME URL: ${parsed.href}`),
+  ]);
 
 export const validateUrl = ({ allowedOrigin, allowInsecureHttp = false } = {}) =>
   pipe([
@@ -29,6 +54,7 @@ export const validateUrl = ({ allowedOrigin, allowInsecureHttp = false } = {}) =
     ),
     switchCase([
       and([
+        hasNoCredentials,
         or([
           eq(get("protocol"), "https:"),
           and([
@@ -39,18 +65,45 @@ export const validateUrl = ({ allowedOrigin, allowInsecureHttp = false } = {}) =
         or([() => !allowedOrigin, eq(get("origin"), allowedOrigin)]),
       ]),
       get("href"),
-      (parsed) =>
-        reject(
-          new Error(
-            allowedOrigin && parsed.origin !== allowedOrigin
-              ? `Refusing cross-origin ACME URL ${parsed.href} (expected origin ${allowedOrigin})`
-              : `Refusing insecure non-HTTPS ACME URL: ${parsed.href}`,
-          ),
-        ),
+      pipe([urlErrorOf({ allowedOrigin }), reject]),
     ]),
   ]);
 
 const headersOf = pipe([get("headers"), Object.fromEntries]);
+
+const readStreamLimit = (maxBytes) => (stream) =>
+  pipe(
+    stream,
+    [
+      reduce(
+        ({ chunks, total }, chunk) =>
+          pipe(Buffer.from(chunk), [
+            (buf) => ({ nextTotal: total + buf.length, buf }),
+            switchCase([
+              pipe([get("nextTotal"), gt(identity, maxBytes)]),
+              () => reject(new Error(`ACME response body exceeds maximum size of ${maxBytes} bytes.`)),
+              ({ nextTotal, buf }) => ({ chunks: [...chunks, buf], total: nextTotal }),
+            ]),
+          ]),
+        { chunks: [], total: 0 },
+      ),
+      ({ chunks }) => Buffer.concat(chunks).toString("utf8"),
+    ],
+  );
+
+const readBodyText = (maxBytes = DEFAULT_MAX_RESPONSE_BYTES) =>
+  switchCase([
+    get("body"),
+    pipe([get("body"), readStreamLimit(maxBytes)]),
+    pipe([
+      callProp("text"),
+      switchCase([
+        pipe([(txt) => Buffer.byteLength(txt, "utf8"), gt(identity, maxBytes)]),
+        () => reject(new Error(`ACME response body exceeds maximum size of ${maxBytes} bytes.`)),
+        identity,
+      ]),
+    ]),
+  ]);
 
 const isTextType = or([
   callProp("includes", "application/pem-certificate-chain"),
@@ -84,17 +137,18 @@ const acmeErrorOf = ({ status, ...result }) =>
       Object.assign(new Error(message), { status, type, detail, subproblems }),
   ]);
 
-const readResponse = pipe([
-  all({
-    ok: get("ok"),
-    status: get("status"),
-    headers: headersOf,
-    text: callProp("text"),
-  }),
-  assign({ contentType: get("headers.content-type", "") }),
-  assign({ body: parseBody }),
-  pick(["ok", "status", "headers", "body"]),
-]);
+const readResponse = (maxResponseBytes = DEFAULT_MAX_RESPONSE_BYTES) =>
+  pipe([
+    all({
+      ok: get("ok"),
+      status: get("status"),
+      headers: headersOf,
+      text: readBodyText(maxResponseBytes),
+    }),
+    assign({ contentType: get("headers.content-type", "") }),
+    assign({ body: parseBody }),
+    pick(["ok", "status", "headers", "body"]),
+  ]);
 
 const fetchJson = ({ fetch, timeoutMs, allowInsecureHttp }) =>
   pipe([
@@ -123,16 +177,20 @@ export const fetchDirectory = ({
   directoryUrl,
   fetch = globalThis.fetch,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  maxResponseBytes = DEFAULT_MAX_RESPONSE_BYTES,
   allowInsecureHttp = false,
 }) =>
   pipe(
     directoryUrl,
     [
       fetchJson({ fetch, timeoutMs, allowInsecureHttp }),
+      readResponse(maxResponseBytes),
       switchCase([
-        get("ok"),
-        callProp("json"),
+        and([get("ok"), pipe([get("body"), isObject])]),
+        get("body"),
+        not(get("ok")),
         (response) => reject(new Error(`Failed to fetch ACME directory (${response.status})`)),
+        () => reject(new Error("ACME directory response was not a valid JSON object.")),
       ]),
     ],
   );
@@ -142,25 +200,40 @@ export const createTransport = ({
   directory,
   fetch = globalThis.fetch,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  maxResponseBytes = DEFAULT_MAX_RESPONSE_BYTES,
   allowedOrigin,
   allowInsecureHttp = false,
 }) => {
   const effectiveOrigin = allowedOrigin ?? originOf(directory?.newNonce);
   const state = { nonces: [] };
 
+  const requireOrigin = switchCase([
+    () => Boolean(effectiveOrigin),
+    identity,
+    () => reject(new Error("Invalid ACME directory: missing valid newNonce origin.")),
+  ]);
+
   const consumeCachedNonce = (target) => target.nonces.shift() ?? "";
 
-  const saveNonce = tap.if(
-    get("replay-nonce"),
-    (headers) => {
-      state.nonces.push(headers["replay-nonce"]);
-    },
-  );
+  const pushNonce = (nonce) =>
+    pipe(state.nonces, [
+      tap.if(gte(size, MAX_CACHED_NONCES), callProp("shift")),
+      callProp("push", nonce),
+    ]);
+
+  const saveNonce = switchCase([
+    pipe([get("replay-nonce", ""), isEmpty]),
+    identity,
+    pipe([get("replay-nonce"), isBase64UrlToken]),
+    tap(pipe([get("replay-nonce"), pushNonce])),
+    () => reject(new Error("ACME server returned a malformed Replay-Nonce header.")),
+  ]);
 
   const fetchFreshNonce = () =>
     pipe(
       directory,
       [
+        requireOrigin,
         get("newNonce"),
         fetchHead({ fetch, timeoutMs, allowedOrigin: effectiveOrigin, allowInsecureHttp }),
         switchCase([
@@ -169,9 +242,9 @@ export const createTransport = ({
             headersOf,
             get("replay-nonce", ""),
             switchCase([
-              not(isEmpty),
+              isBase64UrlToken,
               identity,
-              () => reject(new Error("ACME server did not return a Replay-Nonce header.")),
+              () => reject(new Error("ACME server returned a missing or malformed Replay-Nonce header.")),
             ]),
           ]),
           (response) => reject(new Error(`Failed to fetch ACME nonce (${response.status})`)),
@@ -180,6 +253,7 @@ export const createTransport = ({
     );
 
   const getNonce = pipe([
+    requireOrigin,
     consumeCachedNonce,
     switchCase([
       not(isEmpty),
@@ -200,6 +274,7 @@ export const createTransport = ({
     pipe(
       url,
       [
+        requireOrigin,
         switchCase([
           or([() => useJwk, () => Boolean(accountUrl)]),
           identity,
@@ -223,7 +298,7 @@ export const createTransport = ({
                   redirect: "error",
                   signal: AbortSignal.timeout(timeoutMs),
                 }),
-              readResponse,
+              readResponse(maxResponseBytes),
               tap(pipe([get("headers"), saveNonce])),
               switchCase([
                 get("ok"),

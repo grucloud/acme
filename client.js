@@ -5,22 +5,26 @@ import find from "rubico/x/find.js";
 import identity from "rubico/x/identity.js";
 import isEmpty from "rubico/x/isEmpty.js";
 import isIn from "rubico/x/isIn.js";
+import isObject from "rubico/x/isObject.js";
 import {
   createCsr,
   dns01Value,
   generateDomainKey,
   keyAuthorization,
+  normalizeDomains,
   pemToLeafDerBase64Url,
   validateToken,
 } from "./crypto.js";
-import { createTransport, fetchDirectory, originOf } from "./http.js";
+import { createTransport, fetchDirectory, originOf, validateUrl } from "./http.js";
 
-const { and, assign, eq, get, gte, map, pick, pipe, switchCase, tap, tryCatch } = rubico;
+const { and, assign, eq, get, gte, lte, map, or, pick, pipe, switchCase, tap, tryCatch } = rubico;
 
 export const LETS_ENCRYPT_PRODUCTION = "https://acme-v02.api.letsencrypt.org/directory";
 export const LETS_ENCRYPT_STAGING = "https://acme-staging-v02.api.letsencrypt.org/directory";
 
 const isTerminalAuthzStatus = isIn(["invalid", "revoked", "expired", "deactivated"]);
+const VALID_REVOCATION_REASONS = [0, 1, 2, 3, 4, 5, 6, 8, 9, 10];
+const isValidRevocationReason = or([eq(identity, undefined), isIn(VALID_REVOCATION_REASONS)]);
 
 const reject = (error) => Promise.reject(error);
 
@@ -89,11 +93,24 @@ const retryDelayMs = ({ defaultMs, maxMs }) =>
     clampDelay(maxMs),
   ]);
 
-const requireLocation = switchCase([
-  get("headers.location"),
-  identity,
-  () => reject(new Error("ACME server did not return a Location header.")),
-]);
+const resolveLocation = ({ baseUrl, allowedOrigin, allowInsecureHttp }) =>
+  pipe([
+    switchCase([
+      get("headers.location"),
+      identity,
+      () => reject(new Error("ACME server did not return a Location header.")),
+    ]),
+    assign({
+      resolvedUrl: pipe([
+        get("headers.location"),
+        tryCatch(
+          (loc) => new URL(loc, baseUrl).href,
+          (_err, loc) => reject(new Error(`Invalid Location header: ${loc}`)),
+        ),
+        validateUrl({ allowedOrigin, allowInsecureHttp }),
+      ]),
+    }),
+  ]);
 
 // Builds an RFC 8555 ACME v2 client from a resolved directory (no classes)
 const buildClient = ({
@@ -102,14 +119,17 @@ const buildClient = ({
   maxPollAttempts = 30,
   timeoutMs = 30000,
   maxRetryDelayMs = 60000,
+  maxResponseBytes = 1048576,
   allowedOrigin,
   allowInsecureHttp = false,
 }) => (directory) => {
+  const effectiveOrigin = allowedOrigin ?? originOf(directory?.newNonce);
   const { signedPost } = createTransport({
     directory,
     fetch,
     timeoutMs,
-    allowedOrigin,
+    maxResponseBytes,
+    allowedOrigin: effectiveOrigin,
     allowInsecureHttp,
   });
 
@@ -132,27 +152,37 @@ const buildClient = ({
       },
       [
         signedPost,
-        requireLocation,
-        ({ headers, body }) => ({ url: headers.location, account: body }),
+        resolveLocation({
+          baseUrl: directory.newAccount,
+          allowedOrigin: effectiveOrigin,
+          allowInsecureHttp,
+        }),
+        ({ resolvedUrl, body }) => ({ url: resolvedUrl, account: body }),
       ],
     );
 
   const createOrder = ({ accountKey, accountUrl, domains, notBefore, notAfter }) =>
     pipe(
-      {
-        url: directory.newOrder,
-        accountKey,
-        accountUrl,
-        payload: {
-          identifiers: pipe(domains, [map((value) => ({ type: "dns", value }))]),
-          ...(notBefore ? { notBefore } : {}),
-          ...(notAfter ? { notAfter } : {}),
-        },
-      },
+      Promise.resolve(domains),
       [
+        normalizeDomains,
+        (normalized) => ({
+          url: directory.newOrder,
+          accountKey,
+          accountUrl,
+          payload: {
+            identifiers: pipe(normalized, [map((value) => ({ type: "dns", value }))]),
+            ...(notBefore ? { notBefore } : {}),
+            ...(notAfter ? { notAfter } : {}),
+          },
+        }),
         signedPost,
-        requireLocation,
-        ({ headers, body }) => ({ url: headers.location, order: body }),
+        resolveLocation({
+          baseUrl: directory.newOrder,
+          allowedOrigin: effectiveOrigin,
+          allowInsecureHttp,
+        }),
+        ({ resolvedUrl, body }) => ({ url: resolvedUrl, order: body }),
       ],
     );
 
@@ -202,7 +232,7 @@ const buildClient = ({
           get("body"),
           pipe([get("body.status"), isTerminal]),
           pipe([get("body"), onTerminal, reject]),
-          eq(attemptsLeft, 1),
+          lte(attemptsLeft, 1),
           () => reject(new Error("ACME polling timed out.")),
           pipe([
             get("headers"),
@@ -263,16 +293,29 @@ const buildClient = ({
 
   const revokeCertificate = ({ accountKey, accountUrl, certificatePem, reason }) =>
     pipe(
-      {
-        url: directory.revokeCert,
-        accountKey,
-        accountUrl,
-        payload: {
-          certificate: pemToLeafDerBase64Url(certificatePem),
-          ...(reason !== undefined ? { reason } : {}),
-        },
-      },
-      [signedPost, pick(["status"])],
+      Promise.resolve({ certificatePem, reason }),
+      [
+        switchCase([
+          pipe([get("reason"), isValidRevocationReason]),
+          identity,
+          ({ reason: bad }) => reject(new Error(`Invalid RFC 5280 revocation reason: ${bad}`)),
+        ]),
+        assign({
+          certificate: pipe([get("certificatePem"), pemToLeafDerBase64Url]),
+        }),
+        ({ certificate }) => ({
+          url: directory.revokeCert,
+          accountKey,
+          accountUrl,
+          useJwk: !accountUrl,
+          payload: {
+            certificate,
+            ...(reason !== undefined ? { reason } : {}),
+          },
+        }),
+        signedPost,
+        pick(["status"]),
+      ],
     );
 
   const challengeInfoOf = (authz) =>
@@ -290,9 +333,9 @@ const buildClient = ({
       pipe(
         challengeInfo,
         [
-          tap((info) => onChallenge?.(info)),
           tryCatch(
             pipe([
+              tap((info) => onChallenge?.(info)),
               (info) => triggerChallenge({ accountKey, accountUrl, challengeUrl: info.challenge.url }),
               () => pollAuthorization({ accountKey, accountUrl, authzUrl }),
               tap(() => onChallengeCleanup?.(challengeInfo)),
@@ -347,9 +390,14 @@ const buildClient = ({
     onChallengeCleanup,
   }) =>
     pipe(
-      { domains, domainKey },
+      Promise.resolve(domains),
       [
-        assign({ createdOrder: () => createOrder({ accountKey, accountUrl, domains }) }),
+        normalizeDomains,
+        (normalizedDomains) => ({ domains: normalizedDomains, domainKey }),
+        assign({
+          createdOrder: ({ domains: normalized }) =>
+            createOrder({ accountKey, accountUrl, domains: normalized }),
+        }),
         assign({
           authorizations: pipe([
             get("createdOrder.order.authorizations", []),
@@ -444,16 +492,31 @@ export const createAcmeClient = ({
   maxPollAttempts = 30,
   timeoutMs = 30000,
   maxRetryDelayMs = 60000,
+  maxResponseBytes = 1048576,
   allowInsecureHttp = false,
 } = {}) =>
   pipe(
-    directory,
+    Promise.resolve(directory),
     [
       switchCase([
         Boolean,
         identity,
-        () => fetchDirectory({ directoryUrl, fetch, timeoutMs, allowInsecureHttp }),
+        () => fetchDirectory({ directoryUrl, fetch, timeoutMs, maxResponseBytes, allowInsecureHttp }),
       ]),
+      switchCase([
+        and([isObject, pipe([get("newNonce"), originOf, Boolean])]),
+        identity,
+        () => reject(new Error("Invalid ACME directory: missing valid newNonce URL.")),
+      ]),
+      tap((resolvedDirectory) =>
+        pipe(resolvedDirectory.newNonce, [
+          validateUrl({
+            allowedOrigin: directory
+              ? originOf(resolvedDirectory.newNonce)
+              : originOf(directoryUrl) ?? originOf(resolvedDirectory.newNonce),
+            allowInsecureHttp,
+          }),
+        ])),
       (resolvedDirectory) =>
         buildClient({
           fetch,
@@ -461,9 +524,10 @@ export const createAcmeClient = ({
           maxPollAttempts,
           timeoutMs,
           maxRetryDelayMs,
+          maxResponseBytes,
           allowedOrigin: directory
-            ? originOf(resolvedDirectory?.newNonce)
-            : originOf(directoryUrl) ?? originOf(resolvedDirectory?.newNonce),
+            ? originOf(resolvedDirectory.newNonce)
+            : originOf(directoryUrl) ?? originOf(resolvedDirectory.newNonce),
           allowInsecureHttp,
         })(resolvedDirectory),
     ],
