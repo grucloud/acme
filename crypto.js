@@ -122,15 +122,17 @@ const derLength = switchCase([
   (length) => encodeLongLength({ length, bytes: [] }),
 ]);
 
+const wrap = (item) => [item];
+
 const derTag = (tag) => (content) => Buffer.concat([Buffer.from([tag]), derLength(content.length), content]);
-const derSequence = (items) => derTag(0x30)(Buffer.concat(items));
-const derSet = (items) => derTag(0x31)(Buffer.concat(items));
-const derContext = (num) => (items) => derTag(0xa0 | num)(Buffer.concat(items));
-const derOid = (bytes) => derTag(0x06)(Buffer.from(bytes));
+const derSequence = pipe([Buffer.concat, derTag(0x30)]);
+const derSet = pipe([Buffer.concat, derTag(0x31)]);
+const derContext = (num) => pipe([Buffer.concat, derTag(0xa0 | num)]);
+const derOid = pipe([Buffer.from, derTag(0x06)]);
 const derOctetString = derTag(0x04);
-const derBitString = (bytes) => derTag(0x03)(Buffer.concat([Buffer.from([0x00]), bytes]));
-const derUtf8String = (text) => derTag(0x0c)(Buffer.from(text, "utf8"));
-const derDnsName = (domain) => derTag(0x82)(Buffer.from(domain, "ascii"));
+const derBitString = pipe([(bytes) => [Buffer.from([0x00]), bytes], Buffer.concat, derTag(0x03)]);
+const derUtf8String = pipe([(text) => Buffer.from(text, "utf8"), derTag(0x0c)]);
+const derDnsName = pipe([(domain) => Buffer.from(domain, "ascii"), derTag(0x82)]);
 
 const derZeroInteger = Buffer.from([0x02, 0x01, 0x00]);
 const derNull = Buffer.from([0x05, 0x00]);
@@ -143,8 +145,8 @@ const OID_RSA_SHA256 = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
 
 const csrAlgIdOf = switchCase([
   eq(get("asymmetricKeyType"), "rsa"),
-  () => derSequence([derOid(OID_RSA_SHA256), derNull]),
-  () => derSequence([derOid(OID_ECDSA_SHA256)]),
+  () => pipe(OID_RSA_SHA256, [derOid, (oid) => [oid, derNull], derSequence]),
+  () => pipe(OID_ECDSA_SHA256, [derOid, wrap, derSequence]),
 ]);
 
 const wrapBase64 = switchCase([
@@ -165,14 +167,27 @@ const sanExtensionOf = pipe([
   map(derDnsName),
   derSequence,
   derOctetString,
-  (value) => derSequence([derOid(OID_SAN), value]),
-  (ext) => derSequence([ext]),
-  (exts) => derSet([exts]),
-  (attrValues) => derSequence([derOid(OID_EXTENSION_REQUEST), attrValues]),
-  (attr) => derContext(0)([attr]),
+  (value) => [derOid(OID_SAN), value],
+  derSequence,
+  wrap,
+  derSequence,
+  wrap,
+  derSet,
+  (attrValues) => [derOid(OID_EXTENSION_REQUEST), attrValues],
+  derSequence,
+  wrap,
+  derContext(0),
 ]);
 
-const subjectOf = (cn) => derSequence([derSet([derSequence([derOid(OID_CN), derUtf8String(cn)])])]);
+const subjectOf = pipe([
+  derUtf8String,
+  (value) => [derOid(OID_CN), value],
+  derSequence,
+  wrap,
+  derSet,
+  wrap,
+  derSequence,
+]);
 
 const spkiOf = pipe([createPublicKey, callProp("export", { type: "spki", format: "der" })]);
 
@@ -197,10 +212,10 @@ export const createCsr = ({ domains, domainKey }) =>
       }),
       assign({
         der: ({ infoDer, key }) =>
-          derSequence([
-            infoDer,
-            csrAlgIdOf(key),
-            derBitString(sign("sha256", infoDer, key)),
+          pipe(sign("sha256", infoDer, key), [
+            derBitString,
+            (sig) => [infoDer, csrAlgIdOf(key), sig],
+            derSequence,
           ]),
       }),
       all({
