@@ -20,9 +20,9 @@ test("publicJwkOf exports canonical RFC 7638 keys for EC and RSA", () => {
   const ecJwk = publicJwkOf(ec);
   assert.deepEqual(Object.keys(ecJwk), ["crv", "kty", "x", "y"]);
   assert.equal(ecJwk.kty, "EC");
-  assert.equal(ecJwk.crv, "P-256");
+  assert.equal(ecJwk.crv, "P-384");
 
-  const rsa = generateDomainKey({ type: "rsa", modulusLength: 2048 });
+  const rsa = generateDomainKey({ type: "rsa", modulusLength: 3072 });
   const rsaJwk = publicJwkOf(rsa);
   assert.deepEqual(Object.keys(rsaJwk), ["e", "kty", "n"]);
   assert.equal(rsaJwk.kty, "RSA");
@@ -40,7 +40,7 @@ test("jwkThumbprint, keyAuthorization, and dns01Value compute RFC 8555 values", 
   assert.equal(dns, createHash("sha256").update(authz).digest("base64url"));
 });
 
-test("signJws produces valid ES256, RS256, and POST-as-GET signatures", () => {
+test("signJws produces valid ES384, RS256, and POST-as-GET signatures", () => {
   const ecKey = generateAccountKey();
   const jwsWithJwk = signJws({
     payload: { termsOfServiceAgreed: true },
@@ -50,14 +50,14 @@ test("signJws produces valid ES256, RS256, and POST-as-GET signatures", () => {
   });
 
   const header1 = JSON.parse(Buffer.from(jwsWithJwk.protected, "base64url").toString("utf8"));
-  assert.equal(header1.alg, "ES256");
+  assert.equal(header1.alg, "ES384");
   assert.equal(header1.nonce, "nonce-1");
   assert.equal(header1.url, "https://acme.example/new-account");
   assert.deepEqual(header1.jwk, publicJwkOf(ecKey));
   assert.equal(header1.kid, undefined);
   assert.equal(
     verify(
-      "sha256",
+      "sha384",
       Buffer.from(`${jwsWithJwk.protected}.${jwsWithJwk.payload}`),
       { key: ecKey.publicKey, dsaEncoding: "ieee-p1363" },
       Buffer.from(jwsWithJwk.signature, "base64url"),
@@ -79,7 +79,7 @@ test("signJws produces valid ES256, RS256, and POST-as-GET signatures", () => {
   assert.equal(header2.jwk, undefined);
   assert.equal(
     verify(
-      "sha256",
+      "sha384",
       Buffer.from(`${postAsGet.protected}.${postAsGet.payload}`),
       { key: ecKey.publicKey, dsaEncoding: "ieee-p1363" },
       Buffer.from(postAsGet.signature, "base64url"),
@@ -87,8 +87,8 @@ test("signJws produces valid ES256, RS256, and POST-as-GET signatures", () => {
     true,
   );
 
-  // RS256
-  const rsaKey = generateDomainKey({ type: "rsa", modulusLength: 2048 });
+  // RS256 (RSA >= 3072)
+  const rsaKey = generateDomainKey({ type: "rsa", modulusLength: 3072 });
   const rsaJws = signJws({
     payload: { ok: true },
     url: "https://acme.example/new-order",
@@ -110,8 +110,8 @@ test("signJws produces valid ES256, RS256, and POST-as-GET signatures", () => {
 
 test("createCsr encodes valid PKCS#10 EC and RSA CSRs verified by openssl", async () => {
   for (const key of [
-    generateDomainKey({ type: "ec", namedCurve: "P-256" }),
-    generateDomainKey({ type: "rsa", modulusLength: 2048 }),
+    generateDomainKey({ type: "ec", namedCurve: "P-384" }),
+    generateDomainKey({ type: "rsa", modulusLength: 3072 }),
   ]) {
     const domains = ["example.com", "www.example.com", "api.example.com"];
     const csr = await createCsr({ domains, domainKey: key });
@@ -194,8 +194,25 @@ test("signJws supports ES384 (P-384) and ES512 (P-521) and rejects unsupported k
   );
 });
 
-test("generateDomainKey rejects weak RSA modulusLength (< 2048)", () => {
-  assert.throws(() => generateDomainKey({ type: "rsa", modulusLength: 1024 }), /2048/);
+test("generateDomainKey, signJws, and createCsr reject phased-out P-256 and RSA < 3072 keys", async () => {
+  assert.throws(() => generateDomainKey({ type: "ec", namedCurve: "P-256" }), /Unsupported EC curve/);
+  assert.throws(() => generateDomainKey({ type: "rsa", modulusLength: 2048 }), /3072/);
+
+  const p256Key = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  assert.throws(
+    () => signJws({ payload: { ok: true }, url: "https://acme.example/acct", nonce: "nonce-1", accountKey: p256Key }),
+    /Unsupported key type or curve/,
+  );
+  await assert.rejects(
+    () => createCsr({ domains: ["legacy.example"], domainKey: p256Key }),
+    /Unsupported key type or curve/,
+  );
+
+  const rsa2048Key = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  assert.throws(
+    () => signJws({ payload: { ok: true }, url: "https://acme.example/acct", nonce: "nonce-1", accountKey: rsa2048Key }),
+    /3072/,
+  );
 });
 
 test("createCsr supports P-384 and P-521 EC keys verified by openssl", async () => {
@@ -215,7 +232,7 @@ test("createCsr supports P-384 and P-521 EC keys verified by openssl", async () 
 });
 
 test("createCsr normalizes IDN via Punycode, omits CN > 64 chars, and rejects invalid domains", async () => {
-  const key = generateDomainKey({ type: "ec", namedCurve: "P-256" });
+  const key = generateDomainKey({ type: "ec", namedCurve: "P-384" });
 
   const idnCsr = await createCsr({ domains: ["bücher.example"], domainKey: key });
   const idnOutput = execFileSync("openssl", ["req", "-noout", "-verify", "-text"], {

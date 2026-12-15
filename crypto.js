@@ -18,7 +18,8 @@ const { all, and, assign, eq, every, get, gt, gte, lt, lte, map, not, or, pipe, 
 const TOKEN_RE = /^[A-Za-z0-9_-]+$/;
 const DNS_LABEL_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
 const ALL_DIGITS_RE = /^\d+$/;
-const SUPPORTED_EC_CURVES = ["P-256", "P-384", "P-521"];
+const SUPPORTED_EC_CURVES = ["P-384", "P-521"];
+const MIN_RSA_MODULUS_BITS = 3072;
 
 export const isPlainObject = and([isObject, not(Array.isArray)]);
 
@@ -39,11 +40,11 @@ const sha256Base64Url = pipe([sha256, toBase64Url]);
 
 const privateKeyOf = (key) => key?.privateKey ?? key;
 
-// Generates an ECDSA P-256 key pair suitable for an ACME account
-export const generateAccountKey = () => generateKeyPairSync("ec", { namedCurve: "P-256" });
+// Generates an ECDSA P-384 key pair suitable for an ACME account
+export const generateAccountKey = () => generateKeyPairSync("ec", { namedCurve: "P-384" });
 
-// Generates a domain key pair (EC P-256/P-384/P-521, or RSA >= 2048)
-export const generateDomainKey = ({ type = "ec", namedCurve = "P-256", modulusLength = 2048 } = {}) =>
+// Generates a domain key pair (EC P-384/P-521, or RSA >= 3072)
+export const generateDomainKey = ({ type = "ec", namedCurve = "P-384", modulusLength = MIN_RSA_MODULUS_BITS } = {}) =>
   pipe(
     { type, namedCurve, modulusLength },
     [
@@ -51,8 +52,8 @@ export const generateDomainKey = ({ type = "ec", namedCurve = "P-256", modulusLe
         eq(get("type"), "rsa"),
         pipe([
           assertCond(
-            pipe([get("modulusLength"), and([Number.isInteger, gte(identity, 2048)])]),
-            "RSA modulusLength must be an integer >= 2048.",
+            pipe([get("modulusLength"), and([Number.isInteger, gte(identity, MIN_RSA_MODULUS_BITS)])]),
+            `RSA modulusLength must be an integer >= ${MIN_RSA_MODULUS_BITS}.`,
           ),
           ({ modulusLength: length }) => generateKeyPairSync("rsa", { modulusLength: length }),
         ]),
@@ -133,24 +134,27 @@ const derNull = Buffer.from([0x05, 0x00]);
 const OID_CN = [0x55, 0x04, 0x03];
 const OID_EXTENSION_REQUEST = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x0e];
 const OID_SAN = [0x55, 0x1d, 0x11];
-const OID_ECDSA_SHA256 = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
 const OID_ECDSA_SHA384 = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03];
 const OID_ECDSA_SHA512 = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x04];
 const OID_RSA_SHA256 = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
 
 const KEY_SPECS = Object.assign(Object.create(null), {
   rsa: { jwsAlg: "RS256", hash: "sha256", csrOid: OID_RSA_SHA256, withNull: true, isEc: false },
-  prime256v1: { jwsAlg: "ES256", hash: "sha256", csrOid: OID_ECDSA_SHA256, withNull: false, isEc: true },
   secp384r1: { jwsAlg: "ES384", hash: "sha384", csrOid: OID_ECDSA_SHA384, withNull: false, isEc: true },
   secp521r1: { jwsAlg: "ES512", hash: "sha512", csrOid: OID_ECDSA_SHA512, withNull: false, isEc: true },
-  "P-256": { jwsAlg: "ES256", hash: "sha256", csrOid: OID_ECDSA_SHA256, withNull: false, isEc: true },
   "P-384": { jwsAlg: "ES384", hash: "sha384", csrOid: OID_ECDSA_SHA384, withNull: false, isEc: true },
   "P-521": { jwsAlg: "ES512", hash: "sha512", csrOid: OID_ECDSA_SHA512, withNull: false, isEc: true },
 });
 
 const keySpecName = switchCase([
   eq(get("asymmetricKeyType"), "rsa"),
-  () => "rsa",
+  pipe([
+    assertCond(
+      pipe([get("asymmetricKeyDetails.modulusLength"), gte(identity, MIN_RSA_MODULUS_BITS)]),
+      `RSA key modulusLength must be >= ${MIN_RSA_MODULUS_BITS}.`,
+    ),
+    () => "rsa",
+  ]),
   eq(get("asymmetricKeyType"), "ec"),
   get("asymmetricKeyDetails.namedCurve"),
   get("asymmetricKeyType"),

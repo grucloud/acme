@@ -84,10 +84,13 @@ async function startMockAcme(
       ? accounts.get(header.kid).publicKey
       : createPublicKey({ key: header.jwk, format: "jwk" });
 
+    const hashByAlg = { ES384: "sha384", ES512: "sha512", RS256: "sha256" };
+    const hash = hashByAlg[header.alg];
+    assert.ok(hash, `Unexpected JWS alg: ${header.alg}`);
     const valid = verify(
-      "sha256",
+      hash,
       Buffer.from(`${jws.protected}.${jws.payload}`),
-      { key: publicKey, dsaEncoding: header.alg === "ES256" ? "ieee-p1363" : undefined },
+      { key: publicKey, dsaEncoding: header.alg.startsWith("ES") ? "ieee-p1363" : undefined },
       Buffer.from(jws.signature, "base64url"),
     );
     assert.equal(valid, true);
