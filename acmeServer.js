@@ -45,8 +45,9 @@ const failAcme = (status, code, detail) => () => reject(acmeError(status, code, 
 
 // --- Pure-Node ASN.1 TLV reader & X.509 v3 certificate builder ---
 
-const readTlvLength = (buf, offset) =>
-  pipe(buf[offset + 1], [
+const readTlvLength = ({ buf, offset }) =>
+  pipe(buf, [
+    callProp("at", offset + 1),
     switchCase([
       (lenByte) => (lenByte & 0x80) === 0,
       (lenByte) => ({ length: lenByte, headerLen: 2 }),
@@ -70,7 +71,7 @@ const readTlv = (offset) => (buf) =>
         identity,
         failAcme(400, "badCSR", "Truncated DER element in CSR."),
       ]),
-      assign({ meta: ({ buf: b, offset: o }) => readTlvLength(b, o) }),
+      assign({ meta: readTlvLength }),
       assign({
         start: ({ offset: o, meta }) => o + meta.headerLen,
         end: ({ offset: o, meta }) => o + meta.headerLen + meta.length,

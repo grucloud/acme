@@ -111,7 +111,8 @@ const startMockAcme = (
                 : createPublicKey({ key: header.jwk, format: "jwk" }),
           }),
           tap(({ jws, header, publicKey }) =>
-            pipe(HASH_BY_ALG[header.alg], [
+            pipe(HASH_BY_ALG, [
+              get(header.alg),
               tap((hash) => assert.ok(hash, `Unexpected JWS alg: ${header.alg}`)),
               (hash) =>
                 verify(
