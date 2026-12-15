@@ -259,15 +259,17 @@ const createTestCa = () =>
   pipe(CA_COMMON_NAME, [
     all({ caKey: generateAccountKey, issuer: nameForCn }),
     assign({
-      caCertPem: ({ caKey, issuer }) =>
-        signCertificatePem({
-          issuer,
-          subject: issuer,
-          spkiDer: caKey.publicKey.export({ type: "spki", format: "der" }),
-          extensions: caExtensions(),
-          signingKey: caKey.privateKey,
-          validityDays: 3650,
+      caCertPem: pipe([
+        all({
+          issuer: get("issuer"),
+          subject: get("issuer"),
+          spkiDer: pipe([get("caKey.publicKey"), callProp("export", { type: "spki", format: "der" })]),
+          extensions: caExtensions,
+          signingKey: get("caKey.privateKey"),
+          validityDays: () => 3650,
         }),
+        signCertificatePem,
+      ]),
     }),
   ]);
 
@@ -743,15 +745,17 @@ const handleFinalize = (state) =>
     }),
     assign({
       certPath: () => `/cert/${(state.certSeq += 1)}`,
-      leafPem: ({ spkiDer, domains }) =>
-        signCertificatePem({
-          issuer: state.ca.issuer,
-          subject: leafSubjectForDomains(domains),
-          spkiDer,
-          extensions: leafExtensionsForDomains(domains),
-          signingKey: state.ca.caKey.privateKey,
-          validityDays: state.certValidityDays,
+      leafPem: pipe([
+        all({
+          issuer: () => state.ca.issuer,
+          subject: pipe([get("domains"), leafSubjectForDomains]),
+          spkiDer: get("spkiDer"),
+          extensions: pipe([get("domains"), leafExtensionsForDomains]),
+          signingKey: () => state.ca.caKey.privateKey,
+          validityDays: () => state.certValidityDays,
         }),
+        signCertificatePem,
+      ]),
     }),
     assign({ chainPem: ({ leafPem }) => `${leafPem}${state.ca.caCertPem}` }),
     tap(({ certPath, chainPem, leafPem, leafPublicKey, account }) =>
