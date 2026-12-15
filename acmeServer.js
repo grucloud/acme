@@ -24,12 +24,12 @@ const OID_KEY_USAGE = [0x55, 0x1d, 0x0f];
 const OID_EXT_KEY_USAGE = [0x55, 0x1d, 0x25];
 const OID_SERVER_AUTH = [0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01];
 
-const VERIFY_SPECS = Object.assign(Object.create(null), {
-  ES384: { hash: "sha384", verifyKey: (key) => ({ key, dsaEncoding: "ieee-p1363" }) },
-  ES512: { hash: "sha512", verifyKey: (key) => ({ key, dsaEncoding: "ieee-p1363" }) },
-  RS256: { hash: "sha256", verifyKey: identity },
-});
-const SUPPORTED_ALGS = Object.keys(VERIFY_SPECS);
+const VERIFY_SPECS = new Map([
+  ["ES384", { hash: "sha384", verifyKey: (key) => ({ key, dsaEncoding: "ieee-p1363" }) }],
+  ["ES512", { hash: "sha512", verifyKey: (key) => ({ key, dsaEncoding: "ieee-p1363" }) }],
+  ["RS256", { hash: "sha256", verifyKey: identity }],
+]);
+const SUPPORTED_ALGS = [...VERIFY_SPECS.keys()];
 
 const DER_VERSION_V3 = der.derContext(0)([Buffer.from([0x02, 0x01, 0x02])]);
 const DER_ECDSA_SHA384_ALG = der.derSequence([der.derOid(der.OID_ECDSA_SHA384)]);
@@ -343,7 +343,8 @@ const verifyJwsKey = (state) =>
   ]);
 
 const verifyJwsSignature = ({ jws, header, publicKey }) =>
-  pipe(VERIFY_SPECS[header.alg], [
+  pipe(header.alg, [
+    (alg) => VERIFY_SPECS.get(alg),
     (spec) =>
       verify(
         spec.hash,

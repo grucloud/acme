@@ -138,13 +138,13 @@ const OID_ECDSA_SHA384 = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03];
 const OID_ECDSA_SHA512 = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x04];
 const OID_RSA_SHA256 = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b];
 
-const KEY_SPECS = Object.assign(Object.create(null), {
-  rsa: { jwsAlg: "RS256", hash: "sha256", csrOid: OID_RSA_SHA256, withNull: true, isEc: false },
-  secp384r1: { jwsAlg: "ES384", hash: "sha384", csrOid: OID_ECDSA_SHA384, withNull: false, isEc: true },
-  secp521r1: { jwsAlg: "ES512", hash: "sha512", csrOid: OID_ECDSA_SHA512, withNull: false, isEc: true },
-  "P-384": { jwsAlg: "ES384", hash: "sha384", csrOid: OID_ECDSA_SHA384, withNull: false, isEc: true },
-  "P-521": { jwsAlg: "ES512", hash: "sha512", csrOid: OID_ECDSA_SHA512, withNull: false, isEc: true },
-});
+const KEY_SPECS = new Map([
+  ["rsa", { jwsAlg: "RS256", hash: "sha256", csrOid: OID_RSA_SHA256, withNull: true, isEc: false }],
+  ["secp384r1", { jwsAlg: "ES384", hash: "sha384", csrOid: OID_ECDSA_SHA384, withNull: false, isEc: true }],
+  ["secp521r1", { jwsAlg: "ES512", hash: "sha512", csrOid: OID_ECDSA_SHA512, withNull: false, isEc: true }],
+  ["P-384", { jwsAlg: "ES384", hash: "sha384", csrOid: OID_ECDSA_SHA384, withNull: false, isEc: true }],
+  ["P-521", { jwsAlg: "ES512", hash: "sha512", csrOid: OID_ECDSA_SHA512, withNull: false, isEc: true }],
+]);
 
 const keySpecName = switchCase([
   eq(get("asymmetricKeyType"), "rsa"),
@@ -163,8 +163,8 @@ const keySpecName = switchCase([
 const keySpecOf = pipe([
   keySpecName,
   switchCase([
-    (name) => Object.hasOwn(KEY_SPECS, name),
-    (name) => KEY_SPECS[name],
+    (name) => KEY_SPECS.has(name),
+    (name) => KEY_SPECS.get(name),
     (name) => assert(false, new Error(`Unsupported key type or curve: ${name}`)),
   ]),
 ]);
