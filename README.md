@@ -204,7 +204,7 @@ Fetches the ACME directory upfront (unless `directory` is supplied) and returns 
 ### Certificate Manager (`manageCertificate`)
 
 - `manageCertificate({ domains, contact, stateDir, directoryUrl, httpPort, challengeType, renewBeforeDays, checkIntervalMs, onChallenge, onChallengeCleanup, onError, ...clientOptions })` — Issues/loads and persists account key, domain key, account URL, and certificate, optionally runs the HTTP-01 challenge responder, and returns `{ key, cert, httpServer, checkAndRenew, startRenewal, stop }`.
-- `startChallengeHttpServer({ port, challenges })` — Starts an HTTP server serving `/.well-known/acme-challenge/<token>` from `challenges` Map and redirecting other traffic to `https://`.
+- `startChallengeHttpServer({ port })(challenges)` — Starts an HTTP server serving `/.well-known/acme-challenge/<token>` from `challenges` Map and redirecting other traffic to `https://`.
 
 ### Persistence & Renewal Helpers
 

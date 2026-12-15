@@ -21,15 +21,18 @@ const parseList = pipe([
   filter(Boolean),
 ]);
 
+const handleRequest = (_req, res) => {
+  res.writeHead(200, { "Content-Type": "text/plain" });
+  res.end("Hello over ACME-managed TLS!\n");
+};
+
 const createAppHttpsServer = ({ key, cert, httpsPort }) =>
   pipe(
-    createHttpsServer({ key, cert }, (_req, res) => {
-      res.writeHead(200, { "Content-Type": "text/plain" });
-      res.end("Hello over ACME-managed TLS!\n");
-    }),
+    { key, cert },
     [
-      tap((server) => server.listen(httpsPort)),
-      (server) => pipe(once(server, "listening"), [() => server]),
+      (options) => createHttpsServer(options, handleRequest),
+      tap(callProp("listen", httpsPort)),
+      tap((server) => once(server, "listening")),
     ],
   );
 

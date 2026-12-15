@@ -49,33 +49,33 @@ const closeHttpServer = switchCase([
   () => undefined,
 ]);
 
-// Starts an HTTP server answering /.well-known/acme-challenge/<token> and redirecting other traffic to HTTPS
-export const startChallengeHttpServer = ({ port = 80, challenges }) =>
-  pipe(
-    createHttpServer((req, res) =>
-      pipe(req.url, [
-        switchCase([
-          callProp("startsWith", CHALLENGE_PREFIX),
-          pipe([
-            callProp("slice", CHALLENGE_PREFIX.length),
-            (token) => challenges.get(token),
-            (value) => {
-              res.writeHead(value ? 200 : 404, { "Content-Type": "text/plain" });
-              res.end(value ?? "Not found");
-            },
-          ]),
-          (url) => {
-            res.writeHead(301, { Location: `https://${req.headers.host}${url}` });
-            res.end();
-          },
-        ]),
+const handleChallengeRequest = (challenges) => (req, res) =>
+  pipe(req.url, [
+    switchCase([
+      callProp("startsWith", CHALLENGE_PREFIX),
+      pipe([
+        callProp("slice", CHALLENGE_PREFIX.length),
+        (token) => challenges.get(token),
+        (value) => {
+          res.writeHead(value ? 200 : 404, { "Content-Type": "text/plain" });
+          res.end(value ?? "Not found");
+        },
       ]),
-    ),
-    [
-      tap((server) => server.listen(port)),
-      (server) => pipe(once(server, "listening"), [() => server]),
-    ],
-  );
+      (url) => {
+        res.writeHead(301, { Location: `https://${req.headers.host}${url}` });
+        res.end();
+      },
+    ]),
+  ]);
+
+// Starts an HTTP server answering /.well-known/acme-challenge/<token> and redirecting other traffic to HTTPS
+export const startChallengeHttpServer = ({ port = 80 } = {}) =>
+  pipe([
+    handleChallengeRequest,
+    createHttpServer,
+    tap(callProp("listen", port)),
+    tap((server) => once(server, "listening")),
+  ]);
 
 const buildManagedHandle = ({ certPath, domainKey, certificate, httpServer, renew, renewBeforeDays, checkIntervalMs, onError }) => {
   const key = exportPrivatePem(domainKey);
@@ -147,7 +147,7 @@ export const manageCertificate = ({
   onError = (err) => console.error("ACME renewal failed:", err.message),
 }) =>
   pipe(
-    Promise.resolve({ domains, contact, challenges: new Map() }),
+    { domains, contact, challenges: new Map() },
     [
       assign({
         domains: pipe([get("domains"), validateList("domains")]),
@@ -168,7 +168,7 @@ export const manageCertificate = ({
         httpServer: switchCase([
           () => Boolean(onChallenge),
           () => null,
-          ({ challenges }) => startChallengeHttpServer({ port: httpPort, challenges }),
+          pipe([get("challenges"), startChallengeHttpServer({ port: httpPort })]),
         ]),
       }),
       assign({

@@ -9,10 +9,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
 import { test } from "node:test";
+import rubico from "rubico";
 import {
   manageCertificate,
   startChallengeHttpServer,
 } from "../index.js";
+
+const { pipe } = rubico;
 
 const makeSelfSignedCertPem = (days, cn = "managed.example") =>
   execFileSync(
@@ -217,8 +220,9 @@ async function startMockAcmeForManager(context, { certDays = 90, verifyChallenge
 }
 
 test("startChallengeHttpServer serves challenges, 404s unknown tokens, and redirects other paths", async (context) => {
+  assert.equal(typeof startChallengeHttpServer(), "function");
   const challenges = new Map([["abc-token", "abc-token.thumbprint"]]);
-  const server = await startChallengeHttpServer({ port: 0, challenges });
+  const server = await pipe(challenges, [startChallengeHttpServer({ port: 0 })]);
   context.after(() => new Promise((resolve) => {
     server.closeAllConnections();
     server.close(resolve);
