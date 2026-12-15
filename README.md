@@ -255,7 +255,7 @@ Fetches the ACME directory upfront (unless `directory` is supplied) and returns 
 # Unit & mock-ACME test suite
 npm test
 
-# Full coverage report + HTML report at coverage/index.html
+# Enforce 100% line, branch, and function coverage
 npm run test:coverage
 ```
 
