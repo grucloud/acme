@@ -15,7 +15,7 @@ A minimal, security-hardened **RFC 8555 (ACME v2)** client for **Node.js 26+**.
   - Streams response bodies with a configurable `maxResponseBytes` cap (cancelling the stream immediately on overflow) and per-request `AbortSignal.timeout(timeoutMs)`.
   - Validates RFC 8555 challenge `token` and `Replay-Nonce` headers as base64url, caps and rotates the LIFO nonce pool, and flushes stale nonces on `badNonce`.
   - Normalizes and deduplicates domains to Punycode A-labels (RFC 8555 §7.1.4), rejects IP literals / single-label domains / invalid wildcards, and omits Subject `CN` when > 64 bytes (RFC 5280).
-- **100% test coverage:** 100% lines, 100% branches, and 100% functions across `client.js`, `crypto.js`, `http.js`, `store.js`, and `index.js`.
+- **100% test coverage:** 100% lines, 100% branches, and 100% functions across `client.js`, `crypto.js`, `http.js`, `manager.js`, `store.js`, and `index.js`.
 
 ## Requirements
 
@@ -32,75 +32,36 @@ pnpm add @grucloud/acme
 
 ### Serve HTTPS Directly from Node.js (No Nginx or Caddy)
 
-Answer `http-01` challenges in memory on port 80, issue the certificate, start `node:https` on port 443, and swap certificates live on renewal with `setSecureContext`. Pass `domains` and `contact` as parameters (or read them from `ACME_DOMAINS` / `ACME_CONTACT` environment variables):
+Use `manageCertificate` to handle `http-01` challenge serving, key/account/certificate persistence, and automatic periodic renewal, then plug `{ key, cert }` straight into `node:https`:
 
 ```js
-import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
-import {
-  createAcmeClient,
-  generateAccountKey,
-  generateDomainKey,
-  LETS_ENCRYPT_PRODUCTION,
-} from "@grucloud/acme";
+import { LETS_ENCRYPT_PRODUCTION, manageCertificate } from "@grucloud/acme";
 
 export async function startServer({
   domains,
   contact,
+  stateDir,
   directoryUrl = LETS_ENCRYPT_PRODUCTION,
   httpPort = 80,
   httpsPort = 443,
 }) {
-  const challenges = new Map();
-  const CHALLENGE_PREFIX = "/.well-known/acme-challenge/";
-
-  // Port 80: respond to ACME HTTP-01 challenges and redirect everything else to HTTPS
-  createHttpServer((req, res) => {
-    if (req.url?.startsWith(CHALLENGE_PREFIX)) {
-      const value = challenges.get(req.url.slice(CHALLENGE_PREFIX.length));
-      res.writeHead(value ? 200 : 404, { "Content-Type": "text/plain" });
-      res.end(value ?? "Not found");
-      return;
-    }
-    res.writeHead(301, { Location: `https://${req.headers.host}${req.url}` });
-    res.end();
-  }).listen(httpPort);
-
-  const client = await createAcmeClient({ directoryUrl });
-  const accountKey = generateAccountKey(); // EC P-384
-  const { url: accountUrl } = await client.createAccount({
-    accountKey,
+  const { key, cert, startRenewal } = await manageCertificate({
+    domains,
     contact,
-    termsOfServiceAgreed: true,
+    stateDir,
+    directoryUrl,
+    httpPort,
   });
 
-  const domainKey = generateDomainKey(); // EC P-384
-  const keyPem = domainKey.privateKey.export({ type: "pkcs8", format: "pem" });
-
-  const issue = () =>
-    client.obtainCertificate({
-      accountKey,
-      accountUrl,
-      domains,
-      domainKey,
-      challengeType: "http-01",
-      onChallenge: ({ token, keyAuthorization }) => challenges.set(token, keyAuthorization),
-      onChallengeCleanup: ({ token }) => challenges.delete(token),
-    });
-
-  const { certificate } = await issue();
-
-  // Port 443: serve your app directly over TLS
-  const httpsServer = createHttpsServer({ key: keyPem, cert: certificate }, (_req, res) => {
+  const httpsServer = createHttpsServer({ key, cert }, (_req, res) => {
     res.writeHead(200, { "Content-Type": "text/plain" });
     res.end("Hello over direct Node.js HTTPS!\n");
   }).listen(httpsPort);
 
-  // Hot-reload certificate every 60 days without dropping connections
-  setInterval(async () => {
-    const renewed = await issue();
-    httpsServer.setSecureContext({ key: keyPem, cert: renewed.certificate });
-  }, 60 * 24 * 60 * 60 * 1000).unref();
+  startRenewal(({ key: nextKey, cert: nextCert }) =>
+    httpsServer.setSecureContext({ key: nextKey, cert: nextCert }),
+  );
 
   return httpsServer;
 }
@@ -108,6 +69,7 @@ export async function startServer({
 await startServer({
   domains: process.env.ACME_DOMAINS.split(","),
   contact: process.env.ACME_CONTACT.split(","),
+  stateDir: process.env.ACME_STATE_DIR,
   directoryUrl: process.env.ACME_DIRECTORY_URL,
 });
 ```
@@ -238,6 +200,11 @@ Fetches the ACME directory upfront (unless `directory` is supplied) and returns 
 - `client.downloadCertificate({ accountKey, accountUrl, certificateUrl })` — Downloads and validates PEM certificate chain.
 - `client.revokeCertificate({ accountKey, accountUrl, certificatePem, reason })` — Revokes a certificate (`kid` or `jwk`).
 - `client.obtainCertificate({ accountKey, accountUrl, domains, domainKey, challengeType, onChallenge, onChallengeCleanup })` — Full end-to-end issuance returning `{ certificate, domainKey, order, csr }`.
+
+### Certificate Manager (`manageCertificate`)
+
+- `manageCertificate({ domains, contact, stateDir, directoryUrl, httpPort, challengeType, renewBeforeDays, checkIntervalMs, onChallenge, onChallengeCleanup, onError, ...clientOptions })` — Issues/loads and persists account key, domain key, account URL, and certificate, optionally runs the HTTP-01 challenge responder, and returns `{ key, cert, httpServer, checkAndRenew, startRenewal, stop }`.
+- `startChallengeHttpServer({ port, challenges })` — Starts an HTTP server serving `/.well-known/acme-challenge/<token>` from `challenges` Map and redirecting other traffic to `https://`.
 
 ### Persistence & Renewal Helpers
 

@@ -1,6 +1,6 @@
 # Agent Instructions
 
-All JavaScript in this repository (`client.js`, `crypto.js`, `http.js`, `store.js`, `index.js`, `examples/`) uses [Rubico](https://rubico.land/) pipelines and must follow the GruCloud Rubico skill:
+All JavaScript in this repository (`client.js`, `crypto.js`, `http.js`, `manager.js`, `store.js`, `index.js`, `examples/`) uses [Rubico](https://rubico.land/) pipelines and must follow the GruCloud Rubico skill:
 
 - **Skill source:** https://github.com/grucloud/skills/blob/main/skills/rubico/SKILL.md
 - **Install locally:** `npx skills add grucloud/skills` (installed to `~/.agents/skills/rubico/SKILL.md`)

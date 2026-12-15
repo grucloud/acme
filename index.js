@@ -20,6 +20,11 @@ export {
 } from "./crypto.js";
 
 export {
+  manageCertificate,
+  startChallengeHttpServer,
+} from "./manager.js";
+
+export {
   ensureStateDir,
   exportPrivatePem,
   isCertFresh,

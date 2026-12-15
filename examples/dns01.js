@@ -76,15 +76,16 @@ export const issueDns01Cert = ({
   onChallengeCleanup = deleteTxtRecord,
 }) =>
   pipe(
-    {
-      domains: pipe(domains, [requireList("domains")]),
-      contact: pipe(contact, [requireList("contact"), map(toContactUri)]),
-      outDir: resolve(outDir),
-      accountKey: generateAccountKey(),
-      domainKey: generateDomainKey({ type: "ec", namedCurve: "P-384" }),
-    },
+    { domains, contact, outDir },
     [
-      assign({ client: () => createAcmeClient({ directoryUrl }) }),
+      assign({
+        domains: pipe([get("domains"), requireList("domains")]),
+        contact: pipe([get("contact"), requireList("contact"), map(toContactUri)]),
+        outDir: ({ outDir: dir }) => resolve(dir),
+        accountKey: () => generateAccountKey(),
+        domainKey: () => generateDomainKey({ type: "ec", namedCurve: "P-384" }),
+        client: () => createAcmeClient({ directoryUrl }),
+      }),
       assign({
         account: ({ client, accountKey, contact: contactUris }) =>
           client.createAccount({
@@ -118,13 +119,14 @@ pipe(
       and([Boolean, pipe([resolve, eq(identity, fileURLToPath(import.meta.url))])]),
       () =>
         pipe(
-          {
-            domains: parseList(process.env.ACME_DOMAINS),
-            contact: parseList(process.env.ACME_CONTACT),
-            directoryUrl: process.env.ACME_DIRECTORY_URL ?? LETS_ENCRYPT_STAGING,
-            outDir: process.env.ACME_OUT_DIR ?? "./certs",
-          },
+          process.env,
           [
+            all({
+              domains: pipe([get("ACME_DOMAINS", ""), parseList]),
+              contact: pipe([get("ACME_CONTACT", ""), parseList]),
+              directoryUrl: get("ACME_DIRECTORY_URL", LETS_ENCRYPT_STAGING),
+              outDir: get("ACME_OUT_DIR", "./certs"),
+            }),
             tryCatch(issueDns01Cert, (error) => {
               console.error(error.message);
               process.exitCode = 1;
