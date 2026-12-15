@@ -367,7 +367,7 @@ const buildClient = ({
       eq(get("status"), "valid"),
       identity,
       pipe([get("status"), isTerminalAuthzStatus]),
-      (authz) => reject(authzFailureOf(authz.url ?? authz._url)(authz)),
+      (authz) => pipe(authz, [authzFailureOf(authz.url ?? authz._url), reject]),
       (authz) =>
         pipe(
           authz,

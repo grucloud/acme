@@ -1,7 +1,12 @@
-import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import assert from "node:assert/strict";
+import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import rubico from "rubico";
 import callProp from "rubico/x/callProp.js";
+import identity from "rubico/x/identity.js";
+import isEmpty from "rubico/x/isEmpty.js";
+import prepend from "rubico/x/prepend.js";
 import {
   createAcmeClient,
   generateAccountKey,
@@ -9,34 +14,78 @@ import {
   LETS_ENCRYPT_STAGING,
 } from "../index.js";
 
-const { assign, filter, get, map, pipe, tap, tryCatch } = rubico;
+const { all, and, assign, eq, filter, get, map, not, pipe, switchCase, tap, tryCatch } = rubico;
 
-const parseDomains = pipe([
+const joinIn = (dir) => (name) => join(dir, name);
+const writeText = (content, options = "utf8") => (filePath) => writeFile(filePath, content, options);
+
+const parseList = pipe([
+  switchCase([Boolean, identity, () => ""]),
   callProp("split", ","),
   map(callProp("trim")),
   filter(Boolean),
 ]);
 
-const writeChallengeFile = (challengeDir) => ({ token, keyAuthorization }) => {
-  mkdirSync(challengeDir, { recursive: true });
-  writeFileSync(join(challengeDir, token), keyAuthorization, "utf8");
-};
+const toContactUri = switchCase([
+  callProp("includes", ":"),
+  identity,
+  prepend("mailto:"),
+]);
+
+const requireList = (name) =>
+  tap(
+    switchCase([
+      not(isEmpty),
+      identity,
+      () => assert(false, new Error(`${name} is required.`)),
+    ]),
+  );
+
+const writeChallengeFile = (challengeDir) => ({ token, keyAuthorization }) =>
+  pipe(
+    challengeDir,
+    [
+      (dir) => mkdir(dir, { recursive: true }),
+      () => token,
+      joinIn(challengeDir),
+      writeText(keyAuthorization),
+    ],
+  );
 
 const removeChallengeFile = (challengeDir) =>
   tryCatch(
-    ({ token }) => unlinkSync(join(challengeDir, token)),
+    pipe([get("token"), joinIn(challengeDir), unlink]),
     () => undefined,
   );
 
-const issueWebrootCert = ({
-  directoryUrl = process.env.ACME_DIRECTORY_URL ?? LETS_ENCRYPT_STAGING,
-  domains = parseDomains(process.env.ACME_DOMAINS ?? "example.com"),
-  email = process.env.ACME_EMAIL ?? "ops@example.com",
-  webroot = process.env.ACME_WEBROOT ?? "./webroot",
-  outDir = process.env.ACME_OUT_DIR ?? "./certs",
-} = {}) =>
+const writeIssuedFiles = ({ outDir, domainKey, issued }) =>
+  pipe(
+    outDir,
+    [
+      (dir) => mkdir(dir, { recursive: true }),
+      all([
+        () => pipe("fullchain.pem", [joinIn(outDir), writeText(issued.certificate)]),
+        () =>
+          pipe(domainKey, [
+            get("privateKey"),
+            callProp("export", { type: "pkcs8", format: "pem" }),
+            (pem) => pipe("privkey.pem", [joinIn(outDir), writeText(pem, { mode: 0o600 })]),
+          ]),
+      ]),
+    ],
+  );
+
+export const issueWebrootCert = ({
+  domains,
+  contact,
+  directoryUrl = LETS_ENCRYPT_STAGING,
+  webroot = "./webroot",
+  outDir = "./certs",
+}) =>
   pipe(
     {
+      domains: pipe(domains, [requireList("domains")]),
+      contact: pipe(contact, [requireList("contact"), map(toContactUri)]),
       challengeDir: resolve(webroot, ".well-known", "acme-challenge"),
       outDir: resolve(outDir),
       accountKey: generateAccountKey(),
@@ -45,45 +94,52 @@ const issueWebrootCert = ({
     [
       assign({ client: () => createAcmeClient({ directoryUrl }) }),
       assign({
-        account: ({ client, accountKey }) =>
+        account: ({ client, accountKey, contact: contactUris }) =>
           client.createAccount({
             accountKey,
-            contact: [`mailto:${email}`],
+            contact: contactUris,
             termsOfServiceAgreed: true,
           }),
       }),
       assign({
-        issued: ({ client, accountKey, account, domainKey, challengeDir }) =>
+        issued: ({ client, accountKey, account, domainKey, challengeDir, domains: domainList }) =>
           client.obtainCertificate({
             accountKey,
             accountUrl: account.url,
-            domains,
+            domains: domainList,
             domainKey,
             challengeType: "http-01",
             onChallenge: writeChallengeFile(challengeDir),
             onChallengeCleanup: removeChallengeFile(challengeDir),
           }),
       }),
-      tap(({ outDir: dir, domainKey, issued }) => {
-        mkdirSync(dir, { recursive: true });
-        writeFileSync(join(dir, "fullchain.pem"), issued.certificate, "utf8");
-        writeFileSync(
-          join(dir, "privkey.pem"),
-          domainKey.privateKey.export({ type: "pkcs8", format: "pem" }),
-          { mode: 0o600 },
-        );
-      }),
+      tap(writeIssuedFiles),
       tap(({ outDir: dir }) => console.log(`Certificate written to ${dir}/fullchain.pem`)),
       get("issued"),
     ],
   );
 
 pipe(
-  {},
+  process.argv[1],
   [
-    tryCatch(issueWebrootCert, (error) => {
-      console.error(error.message);
-      process.exitCode = 1;
-    }),
+    tap.if(
+      and([Boolean, pipe([resolve, eq(identity, fileURLToPath(import.meta.url))])]),
+      () =>
+        pipe(
+          {
+            domains: parseList(process.env.ACME_DOMAINS),
+            contact: parseList(process.env.ACME_CONTACT),
+            directoryUrl: process.env.ACME_DIRECTORY_URL ?? LETS_ENCRYPT_STAGING,
+            webroot: process.env.ACME_WEBROOT ?? "./webroot",
+            outDir: process.env.ACME_OUT_DIR ?? "./certs",
+          },
+          [
+            tryCatch(issueWebrootCert, (error) => {
+              console.error(error.message);
+              process.exitCode = 1;
+            }),
+          ],
+        ),
+    ),
   ],
 );

@@ -1,11 +1,15 @@
 # @grucloud/acme
 
-A minimal, security-hardened **RFC 8555 (ACME v2)** client for **Node.js 26+**, implemented with [Rubico](https://rubico.land/) pipelines, zero external dependencies other than `rubico`, and zero `class` declarations.
+A minimal, security-hardened **RFC 8555 (ACME v2)** client for **Node.js 26+**.
+
+**Purpose:** Let your Node.js application issue and renew its own HTTPS certificates directly (via Let's Encrypt or any ACME v2 CA) so you don't have to deploy, configure, and maintain a reverse proxy (Nginx, Caddy) or external renewal daemon (Certbot) just to manage TLS certificates.
 
 ## Features
 
-- **Full RFC 8555 lifecycle:** directory discovery, account creation/lookup, order creation, `http-01` & `dns-01` challenge helpers, authorization & order polling (`Retry-After` seconds and HTTP-date), PKCS#10 CSR generation (pure Node `node:crypto` + ASN.1 DER), order finalization, PEM chain download, and certificate revocation (account `kid` or certificate `jwk` key).
-- **Crypto support:** ECDSA (`P-384` / `ES384`, `P-521` / `ES512`) and RSA (`>= 3072`-bit / `RS256`) for both JWS requests and PKCS#10 CSRs (phased-out `P-256` and RSA `< 3072` are rejected).
+- **In-process HTTPS certificate management:** Serve `http-01` challenges from memory on port 80 and hot-reload TLS certificates on a running `node:https` server via `server.setSecureContext(...)` with zero downtime.
+- **Full RFC 8555 lifecycle:** directory discovery, account creation/lookup, order creation, `http-01` & `dns-01` challenges, authorization & order polling (`Retry-After` seconds and HTTP-date), pure-Node PKCS#10 CSR generation (`node:crypto` + ASN.1 DER), order finalization, PEM chain download, and certificate revocation (account `kid` or certificate `jwk` key).
+- **Modern cryptography:** ECDSA (`P-384` / `ES384`, `P-521` / `ES512`) and RSA (`>= 3072`-bit / `RS256`) for both JWS requests and PKCS#10 CSRs (phased-out `P-256` and RSA `< 3072` are rejected).
+- **Minimal footprint:** Only one runtime dependency (`rubico`).
 - **Security hardening:**
   - Enforces `https:` (except loopback `127.0.0.1` / `localhost` / `::1` or explicit `allowInsecureHttp: true`), pins all server-returned URLs (`directory`, `Location`, `authorizations`, `challenges`, `finalize`, `certificate`, `kid`) to the directory origin, rejects embedded URL credentials, and sets `redirect: "error"`.
   - Streams response bodies with a configurable `maxResponseBytes` cap (cancelling the stream immediately on overflow) and per-request `AbortSignal.timeout(timeoutMs)`.
@@ -26,58 +30,113 @@ pnpm add @grucloud/acme
 
 ## Quick Start
 
-### Issue a Certificate (`http-01`)
+### Serve HTTPS Directly from Node.js (No Nginx or Caddy)
+
+Answer `http-01` challenges in memory on port 80, issue the certificate, start `node:https` on port 443, and swap certificates live on renewal with `setSecureContext`. Pass `domains` and `contact` as parameters (or read them from `ACME_DOMAINS` / `ACME_CONTACT` environment variables):
 
 ```js
-import { writeFileSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
+import { createServer as createHttpServer } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
 import {
   createAcmeClient,
   generateAccountKey,
   generateDomainKey,
-  LETS_ENCRYPT_STAGING,
+  LETS_ENCRYPT_PRODUCTION,
 } from "@grucloud/acme";
 
-const webroot = "/var/www/html/.well-known/acme-challenge";
-const client = await createAcmeClient({ directoryUrl: LETS_ENCRYPT_STAGING });
+export async function startServer({
+  domains,
+  contact,
+  directoryUrl = LETS_ENCRYPT_PRODUCTION,
+  httpPort = 80,
+  httpsPort = 443,
+}) {
+  const challenges = new Map();
+  const CHALLENGE_PREFIX = "/.well-known/acme-challenge/";
 
-const accountKey = generateAccountKey();
-const { url: accountUrl } = await client.createAccount({
-  accountKey,
-  contact: ["mailto:ops@example.com"],
-  termsOfServiceAgreed: true,
+  // Port 80: respond to ACME HTTP-01 challenges and redirect everything else to HTTPS
+  createHttpServer((req, res) => {
+    if (req.url?.startsWith(CHALLENGE_PREFIX)) {
+      const value = challenges.get(req.url.slice(CHALLENGE_PREFIX.length));
+      res.writeHead(value ? 200 : 404, { "Content-Type": "text/plain" });
+      res.end(value ?? "Not found");
+      return;
+    }
+    res.writeHead(301, { Location: `https://${req.headers.host}${req.url}` });
+    res.end();
+  }).listen(httpPort);
+
+  const client = await createAcmeClient({ directoryUrl });
+  const accountKey = generateAccountKey(); // EC P-384
+  const { url: accountUrl } = await client.createAccount({
+    accountKey,
+    contact,
+    termsOfServiceAgreed: true,
+  });
+
+  const domainKey = generateDomainKey(); // EC P-384
+  const keyPem = domainKey.privateKey.export({ type: "pkcs8", format: "pem" });
+
+  const issue = () =>
+    client.obtainCertificate({
+      accountKey,
+      accountUrl,
+      domains,
+      domainKey,
+      challengeType: "http-01",
+      onChallenge: ({ token, keyAuthorization }) => challenges.set(token, keyAuthorization),
+      onChallengeCleanup: ({ token }) => challenges.delete(token),
+    });
+
+  const { certificate } = await issue();
+
+  // Port 443: serve your app directly over TLS
+  const httpsServer = createHttpsServer({ key: keyPem, cert: certificate }, (_req, res) => {
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.end("Hello over direct Node.js HTTPS!\n");
+  }).listen(httpsPort);
+
+  // Hot-reload certificate every 60 days without dropping connections
+  setInterval(async () => {
+    const renewed = await issue();
+    httpsServer.setSecureContext({ key: keyPem, cert: renewed.certificate });
+  }, 60 * 24 * 60 * 60 * 1000).unref();
+
+  return httpsServer;
+}
+
+await startServer({
+  domains: process.env.ACME_DOMAINS.split(","),
+  contact: process.env.ACME_CONTACT.split(","),
+  directoryUrl: process.env.ACME_DIRECTORY_URL,
 });
-
-const domainKey = generateDomainKey({ type: "ec", namedCurve: "P-384" });
-const { certificate } = await client.obtainCertificate({
-  accountKey,
-  accountUrl,
-  domains: ["example.com", "www.example.com"],
-  domainKey,
-  challengeType: "http-01",
-  onChallenge: ({ token, keyAuthorization }) => {
-    writeFileSync(join(webroot, token), keyAuthorization, "utf8");
-  },
-  onChallengeCleanup: ({ token }) => {
-    unlinkSync(join(webroot, token));
-  },
-});
-
-writeFileSync("fullchain.pem", certificate, "utf8");
-writeFileSync(
-  "privkey.pem",
-  domainKey.privateKey.export({ type: "pkcs8", format: "pem" }),
-  { mode: 0o600 },
-);
 ```
 
-### Issue a Wildcard Certificate (`dns-01`)
+> Persist `accountKey`, `accountUrl`, `domainKey`, and `certificate` in a persistent state directory (`ACME_STATE_DIR` or systemd's `$STATE_DIRECTORY/acme`) so restarts reuse the existing certificate and don't hit Let's Encrypt rate limits. See [`examples/httpsServer.js`](./examples/httpsServer.js) for a complete implementation with atomic writes, `0o600` private key permissions, and daily `X509Certificate` expiry checks.
+
+### State Directory Layout
+
+```text
+$ACME_STATE_DIR/        # chmod 700, owned by the Node.js service user (e.g. /var/lib/<app>/acme)
+├── account.key.pem     # chmod 600 — PKCS#8 account private key
+├── account.json        # chmod 600 — { "url": "https://..." }
+├── privkey.pem         # chmod 600 — PKCS#8 domain private key
+└── fullchain.pem       # chmod 644 — PEM certificate chain
+```
+
+- **Linux / systemd:** Use `StateDirectory=<app>` in your unit file (`examples/httpsServer.js` automatically falls back to `$STATE_DIRECTORY/acme`).
+- **Docker / Kubernetes:** Mount a persistent volume at `$ACME_STATE_DIR`.
+- **Avoid:** `/tmp`, ephemeral container layers, or committing keys to git.
+
+### Wildcard Certificates (`dns-01`)
 
 ```js
+const domains = process.env.ACME_DOMAINS.split(","); // e.g. "yourdomain.tld,*.yourdomain.tld"
+
 const { certificate } = await client.obtainCertificate({
   accountKey,
   accountUrl,
-  domains: ["example.com", "*.example.com"],
+  domains,
   challengeType: "dns-01",
   onChallenge: async ({ domain, dns01 }) => {
     // Create TXT record at _acme-challenge.<domain> with value `dns01`
@@ -114,59 +173,25 @@ await client.revokeCertificate({
 
 Runnable scripts are in [`examples/`](./examples/):
 
-- [`examples/http01.js`](./examples/http01.js) — Webroot HTTP-01 issuance (for Nginx, Apache, or any static file server).
+- [`examples/httpsServer.js`](./examples/httpsServer.js) — Direct Node.js `http` + `https` server with `ACME_STATE_DIR` persistence (load-or-create keys/account, atomic writes, daily `X509Certificate` expiry check) and hot `setSecureContext` renewal (no reverse proxy needed).
 - [`examples/dns01.js`](./examples/dns01.js) — DNS-01 issuance (including wildcard domains) with a pluggable TXT record hook.
-- [`examples/httpsServer.js`](./examples/httpsServer.js) — Zero-downtime Node.js `http` + `https` server serving `/.well-known/acme-challenge/` on port 80 and hot-reloading TLS certificates via `server.setSecureContext(...)`.
+- [`examples/http01.js`](./examples/http01.js) — Standalone `http-01` issuance writing challenge files to a directory and saving `fullchain.pem` / `privkey.pem`.
 
-Run an example against Let's Encrypt staging:
-
-```bash
-ACME_DOMAINS=example.com,www.example.com \
-ACME_EMAIL=ops@example.com \
-ACME_WEBROOT=/var/www/html \
-ACME_OUT_DIR=./certs \
-node examples/http01.js
-```
-
-## Integration
-
-### 1. Embedded Node.js HTTPS Server (Zero Downtime)
-
-See [`examples/httpsServer.js`](./examples/httpsServer.js) for a complete pattern:
-
-1. Start an HTTP listener on port `80` that serves tokens from an in-memory `Map` at `/.well-known/acme-challenge/<token>` and redirects all other traffic to `https://`.
-2. Call `client.obtainCertificate({ ..., onChallenge: ({ token, keyAuthorization }) => challenges.set(token, keyAuthorization), onChallengeCleanup: ({ token }) => challenges.delete(token) })`.
-3. Start the `https.createServer({ key, cert })` listener on port `443`.
-4. On renewal (e.g. every 60 days), call `obtainCertificate` again and swap certificates live with `httpsServer.setSecureContext({ key, cert })`.
-
-### 2. Nginx / Reverse Proxy Webroot
-
-Serve `/.well-known/acme-challenge/` from a dedicated webroot directory:
-
-```nginx
-server {
-  listen 80;
-  server_name example.com www.example.com;
-
-  location ^~ /.well-known/acme-challenge/ {
-    root /var/www/acme;
-    default_type "text/plain";
-  }
-
-  location / {
-    return 301 https://$host$request_uri;
-  }
-}
-```
-
-Then run [`examples/http01.js`](./examples/http01.js) with `ACME_WEBROOT=/var/www/acme` and reload Nginx (`nginx -s reload`) after writing `fullchain.pem` and `privkey.pem`.
-
-### 3. Local Integration Testing with Let's Encrypt Pebble
-
-You can run the full end-to-end integration test (`test/integration.test.js`) against [Pebble](https://github.com/letsencrypt/pebble), Let's Encrypt's official ACME v2 test server:
+Run an example against Let's Encrypt staging by supplying `ACME_DOMAINS`, `ACME_CONTACT`, and `ACME_STATE_DIR`:
 
 ```bash
-# 1. Start Pebble (with HTTP-01 pointing at your host port 5002)
+ACME_DOMAINS="$YOUR_DOMAINS" \
+ACME_CONTACT="$YOUR_CONTACT" \
+ACME_STATE_DIR="$YOUR_STATE_DIR" \
+node examples/httpsServer.js
+```
+
+## Integration Testing with Let's Encrypt Pebble
+
+You can run the end-to-end integration test (`test/integration.test.js`) locally against [Pebble](https://github.com/letsencrypt/pebble), Let's Encrypt's official ACME v2 test server:
+
+```bash
+# 1. Start Pebble (with HTTP-01 pointing at host port 5002)
 docker run --rm -p 14000:14000 -e PEBBLE_VA_NOSLEEP=1 \
   ghcr.io/letsencrypt/pebble:latest \
   -config /test/config/pebble-config.json -strict

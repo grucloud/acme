@@ -9,26 +9,25 @@ import isEmpty from "rubico/x/isEmpty.js";
 
 const { all, and, assign, eq, filter, forEach, get, lt, map, not, or, pipe, reduce, switchCase, tap } = rubico;
 
-const isWithinDir = (baseDir) =>
-  pipe([
-    (target) => relative(resolve(baseDir), target),
-    and([
-      not(isEmpty),
-      not(eq(identity, "..")),
-      not(callProp("startsWith", `..${sep}`)),
-      not(isAbsolute),
-    ]),
-  ]);
+const relativeTo = (baseDir) => (target) => relative(baseDir, target);
 
-const isWithinOrEqualDir = (baseDir) =>
-  pipe([
-    (target) => relative(resolve(baseDir), target),
-    and([
-      not(eq(identity, "..")),
-      not(callProp("startsWith", `..${sep}`)),
-      not(isAbsolute),
-    ]),
-  ]);
+const isInsideOrEqual = and([
+  not(eq(identity, "..")),
+  not(callProp("startsWith", `..${sep}`)),
+  not(isAbsolute),
+]);
+
+const isWithinDir = pipe([
+  resolve,
+  relativeTo,
+  (toRel) => pipe([toRel, and([not(isEmpty), isInsideOrEqual])]),
+]);
+
+const isWithinOrEqualDir = pipe([
+  resolve,
+  relativeTo,
+  (toRel) => pipe([toRel, isInsideOrEqual]),
+]);
 
 const safeResolve = (baseDir) =>
   pipe([
@@ -48,7 +47,7 @@ const safeResolveExisting = (baseDir) =>
     realpathSync,
     tap(
       switchCase([
-        isWithinDir(realpathSync(baseDir)),
+        pipe(baseDir, [realpathSync, isWithinDir]),
         identity,
         (target) => assert(false, new Error(`Path escapes base directory via symlink: ${target}`)),
       ]),
@@ -60,7 +59,7 @@ const assertRealDirWithin = (baseDir) =>
     realpathSync,
     tap(
       switchCase([
-        isWithinOrEqualDir(realpathSync(baseDir)),
+        pipe(baseDir, [realpathSync, isWithinOrEqualDir]),
         identity,
         (target) => assert(false, new Error(`Output directory escapes base directory via symlink: ${target}`)),
       ]),
@@ -179,7 +178,8 @@ const metricCell = ({ hit, found }) => {
 
 const renderFilePage = ({ rootDir, outDir }) => (record) => {
   const target = safeResolve(outDir)(`${record.file}.html`);
-  const backHref = encodeHrefPath(relative(dirname(target), resolve(outDir, "index.html")));
+  const indexTarget = resolve(outDir, "index.html");
+  const backHref = pipe(target, [dirname, (dir) => relative(dir, indexTarget), encodeHrefPath]);
   return pipe(
     record.file,
     [
@@ -265,7 +265,9 @@ export const generateCoverageHtml = ({ rootDir = process.cwd() } = {}) =>
       tap(({ outDir }) => mkdirSync(outDir, { recursive: true })),
       assign({
         records: pipe([
-          ({ rootDir: dir }) => readFileSync(resolve(dir, "coverage.lcov"), "utf8"),
+          get("rootDir"),
+          (dir) => resolve(dir, "coverage.lcov"),
+          (lcovPath) => readFileSync(lcovPath, "utf8"),
           parseLcov,
         ]),
       }),
