@@ -15,7 +15,7 @@ A minimal, security-hardened **RFC 8555 (ACME v2)** client for **Node.js 26+**.
   - Streams response bodies with a configurable `maxResponseBytes` cap (cancelling the stream immediately on overflow) and per-request `AbortSignal.timeout(timeoutMs)`.
   - Validates RFC 8555 challenge `token` and `Replay-Nonce` headers as base64url, caps and rotates the LIFO nonce pool, and flushes stale nonces on `badNonce`.
   - Normalizes and deduplicates domains to Punycode A-labels (RFC 8555 §7.1.4), rejects IP literals / single-label domains / invalid wildcards, and omits Subject `CN` when > 64 bytes (RFC 5280).
-- **100% test coverage:** 100% lines, 100% branches, and 100% functions across `client.js`, `crypto.js`, `http.js`, and `index.js`.
+- **100% test coverage:** 100% lines, 100% branches, and 100% functions across `client.js`, `crypto.js`, `http.js`, `store.js`, and `index.js`.
 
 ## Requirements
 
@@ -238,6 +238,17 @@ Fetches the ACME directory upfront (unless `directory` is supplied) and returns 
 - `client.downloadCertificate({ accountKey, accountUrl, certificateUrl })` — Downloads and validates PEM certificate chain.
 - `client.revokeCertificate({ accountKey, accountUrl, certificatePem, reason })` — Revokes a certificate (`kid` or `jwk`).
 - `client.obtainCertificate({ accountKey, accountUrl, domains, domainKey, challengeType, onChallenge, onChallengeCleanup })` — Full end-to-end issuance returning `{ certificate, domainKey, order, csr }`.
+
+### Persistence & Renewal Helpers
+
+- `ensureStateDir(stateDir)` — Validates and creates the state directory with `0o700` permissions.
+- `loadOrCreateKey(generate)(path)` — Loads a PKCS#8 private key from `path`, or generates and atomically writes one (`0o600`).
+- `loadOrCreateAccount({ client, accountKey, contact, termsOfServiceAgreed })(accountPath)` — Loads `{ url }` from `accountPath`, or registers and atomically saves a new ACME account (`0o600`).
+- `readCert(certPath)` — Reads a PEM certificate from disk (returns `""` if missing).
+- `isCertFresh(renewBeforeDays)(pem)` — Returns `true` if the X.509 certificate is valid for more than `renewBeforeDays` days (default `30`).
+- `loadOrRenewCertificate({ renewBeforeDays })({ certPath, renew })` — Reuses a fresh certificate from disk, or calls `renew()` and atomically saves `fullchain.pem` (`0o644`).
+- `writeAtomic({ path, mode })(content)` — Atomically writes `<path>.tmp` and renames to `path`.
+- `exportPrivatePem(key)` — Exports a `KeyObject` private key as PKCS#8 PEM.
 
 ### Crypto & Low-Level Exports
 

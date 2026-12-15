@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
-import { createPrivateKey, X509Certificate } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { join, resolve } from "node:path";
@@ -10,22 +8,27 @@ import rubico from "rubico";
 import callProp from "rubico/x/callProp.js";
 import identity from "rubico/x/identity.js";
 import isEmpty from "rubico/x/isEmpty.js";
-import isString from "rubico/x/isString.js";
 import prepend from "rubico/x/prepend.js";
 import {
   createAcmeClient,
+  ensureStateDir,
+  exportPrivatePem,
   generateAccountKey,
   generateDomainKey,
+  isCertFresh,
   LETS_ENCRYPT_STAGING,
+  loadOrCreateAccount,
+  loadOrCreateKey,
+  loadOrRenewCertificate,
+  readCert,
 } from "../index.js";
 
-const { and, assign, eq, filter, get, gt, map, not, pick, pipe, switchCase, tap, tryCatch } = rubico;
+const { and, assign, eq, filter, get, map, not, pipe, switchCase, tap, tryCatch } = rubico;
 
 const CHALLENGE_PREFIX = "/.well-known/acme-challenge/";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const joinIn = (name) => (dir) => join(dir, name);
-const readUtf8 = (filePath) => readFile(filePath, "utf8");
 
 const parseList = pipe([
   switchCase([Boolean, identity, () => ""]),
@@ -48,76 +51,6 @@ const requireList = (name) =>
       () => assert(false, new Error(`${name} is required.`)),
     ]),
   );
-
-const requireString = (name) =>
-  tap(
-    switchCase([
-      and([isString, not(isEmpty)]),
-      identity,
-      () => assert(false, new Error(`${name} is required.`)),
-    ]),
-  );
-
-const writeAtomic = ({ path, mode }) => (content) =>
-  pipe(
-    `${path}.tmp`,
-    [
-      tap((tmpPath) => writeFile(tmpPath, content, { mode })),
-      (tmpPath) => rename(tmpPath, path),
-    ],
-  );
-
-const exportPrivatePem = callProp("export", { type: "pkcs8", format: "pem" });
-
-const loadOrCreateKey = (generate) => (path) =>
-  pipe(
-    path,
-    [
-      tryCatch(
-        pipe([readUtf8, createPrivateKey]),
-        () =>
-          pipe(
-            generate(),
-            [
-              get("privateKey"),
-              tap(pipe([exportPrivatePem, writeAtomic({ path, mode: 0o600 })])),
-            ],
-          ),
-      ),
-    ],
-  );
-
-const loadOrCreateAccount = ({ client, accountKey, contact }) => (accountPath) =>
-  pipe(
-    accountPath,
-    [
-      tryCatch(
-        pipe([readUtf8, JSON.parse]),
-        () =>
-          pipe(
-            { accountKey, contact, termsOfServiceAgreed: true },
-            [
-              client.createAccount,
-              tap(pipe([pick(["url"]), JSON.stringify, writeAtomic({ path: accountPath, mode: 0o600 })])),
-            ],
-          ),
-      ),
-    ],
-  );
-
-const isCertFresh = (renewBeforeDays) =>
-  tryCatch(
-    pipe([
-      (pem) => new X509Certificate(pem),
-      get("validTo"),
-      Date.parse,
-      (validUntil) => validUntil - Date.now(),
-      gt(identity, renewBeforeDays * DAY_MS),
-    ]),
-    () => false,
-  );
-
-const readExistingCert = tryCatch(readUtf8, () => "");
 
 const startChallengeHttpServer = ({ port, challenges }) => {
   const server = createHttpServer((req, res) =>
@@ -157,11 +90,10 @@ export const startTlsServer = ({
     {
       domains: pipe(domains, [requireList("domains")]),
       contact: pipe(contact, [requireList("contact"), map(toContactUri)]),
-      stateDir: pipe(stateDir, [requireString("stateDir"), resolve]),
       challenges: new Map(),
     },
     [
-      tap(pipe([get("stateDir"), (dir) => mkdir(dir, { recursive: true, mode: 0o700 })])),
+      assign({ stateDir: () => ensureStateDir(stateDir) }),
       assign({
         accountKey: pipe([get("stateDir"), joinIn("account.key.pem"), loadOrCreateKey(generateAccountKey)]),
         domainKey: pipe([
@@ -181,40 +113,23 @@ export const startTlsServer = ({
           pipe(accountPath, [loadOrCreateAccount({ client, accountKey, contact: contactUris })]),
       }),
       assign({
-        renew: ({ client, accountKey, account, domainKey, challenges, domains: domainList, certPath }) => () =>
-          pipe(
-            {
-              accountKey,
-              accountUrl: account.url,
-              domains: domainList,
-              domainKey,
-              challengeType: "http-01",
-              onChallenge: ({ token, keyAuthorization }) => {
-                challenges.set(token, keyAuthorization);
-              },
-              onChallengeCleanup: ({ token }) => {
-                challenges.delete(token);
-              },
+        renew: ({ client, accountKey, account, domainKey, challenges, domains: domainList }) => () =>
+          client.obtainCertificate({
+            accountKey,
+            accountUrl: account.url,
+            domains: domainList,
+            domainKey,
+            challengeType: "http-01",
+            onChallenge: ({ token, keyAuthorization }) => {
+              challenges.set(token, keyAuthorization);
             },
-            [
-              client.obtainCertificate,
-              tap(pipe([get("certificate"), writeAtomic({ path: certPath, mode: 0o644 })])),
-            ],
-          ),
+            onChallengeCleanup: ({ token }) => {
+              challenges.delete(token);
+            },
+          }),
       }),
       assign({
-        certificate: ({ certPath, renew }) =>
-          pipe(
-            certPath,
-            [
-              readExistingCert,
-              switchCase([
-                isCertFresh(renewBeforeDays),
-                identity,
-                pipe([() => renew(), get("certificate")]),
-              ]),
-            ],
-          ),
+        certificate: loadOrRenewCertificate({ renewBeforeDays }),
       }),
       assign({
         httpsServer: ({ domainKey, certificate }) => {
@@ -236,23 +151,20 @@ export const startTlsServer = ({
         // Check daily and renew + hot-reload TLS context when within renewBeforeDays of expiry
         const timer = setInterval(() => {
           pipe(
-            certPath,
+            { certPath, renew },
             [
               tryCatch(
-                pipe([
-                  readExistingCert,
-                  switchCase([
-                    isCertFresh(renewBeforeDays),
-                    identity,
-                    pipe([
-                      () => renew(),
-                      tap(({ certificate }) => {
-                        httpsServer.setSecureContext({
-                          key: exportPrivatePem(domainKey),
-                          cert: certificate,
-                        });
-                      }),
-                    ]),
+                switchCase([
+                  pipe([get("certPath"), readCert, isCertFresh(renewBeforeDays)]),
+                  identity,
+                  pipe([
+                    loadOrRenewCertificate({ renewBeforeDays }),
+                    tap((certificate) => {
+                      httpsServer.setSecureContext({
+                        key: exportPrivatePem(domainKey),
+                        cert: certificate,
+                      });
+                    }),
                   ]),
                 ]),
                 (err) => console.error("ACME renewal failed:", err.message),

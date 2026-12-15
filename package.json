@@ -13,6 +13,7 @@
     "client.js",
     "crypto.js",
     "http.js",
+    "store.js",
     "README.md",
     "LICENSE"
   ],
@@ -42,7 +43,7 @@
   },
   "packageManager": "pnpm@12.25.1",
   "scripts": {
-    "check": "node --check index.js client.js crypto.js http.js examples/*.js",
+    "check": "node --check index.js client.js crypto.js http.js store.js examples/*.js",
     "test": "node --test test/*.test.js",
     "test:integration": "node --test test/integration.test.js",
     "test:coverage": "node --test --experimental-test-coverage --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 --test-coverage-include='*.js' --test-coverage-exclude='test/**' --test-coverage-exclude='examples/**' test/*.test.js"
