@@ -9,6 +9,7 @@ import identity from "rubico/x/identity.js";
 import isEmpty from "rubico/x/isEmpty.js";
 import isIn from "rubico/x/isIn.js";
 import isString from "rubico/x/isString.js";
+import prepend from "rubico/x/prepend.js";
 import { der, generateAccountKey, isPlainObject, pemToLeafDerBase64Url } from "./crypto.js";
 
 const { all, and, assign, eq, every, get, gte, lte, map, not, or, pick, pipe, switchCase, tap, tryCatch } = rubico;
@@ -818,14 +819,21 @@ export const createAcmeServer = ({
       orderSeq: 0,
       authzSeq: 0,
       certSeq: 0,
-      baseUrl: "",
     },
     [
-      assign({ ca: createTestCa }),
-      tap((state) => Object.assign(state, { server: pipe(state, [handleRequest, createHttpServer]) })),
+      assign({ ca: createTestCa, server: () => createHttpServer() }),
       tap(({ server }) => server.listen(port, host)),
       tap(({ server }) => once(server, "listening")),
-      tap((state) => Object.assign(state, { baseUrl: `http://${state.host}:${state.server.address().port}` })),
+      assign({
+        baseUrl: pipe([
+          get("server"),
+          callProp("address"),
+          get("port"),
+          String,
+          prepend(`http://${host}:`),
+        ]),
+      }),
+      tap((state) => state.server.on("request", handleRequest(state))),
       all({
         url: get("baseUrl"),
         directoryUrl: pipe([get("baseUrl"), append("/directory")]),
