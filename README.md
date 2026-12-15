@@ -177,13 +177,12 @@ Runnable scripts are in [`examples/`](./examples/):
 - [`examples/dns01.js`](./examples/dns01.js) — DNS-01 issuance (including wildcard domains) with a pluggable TXT record hook.
 - [`examples/http01.js`](./examples/http01.js) — Standalone `http-01` issuance writing challenge files to a directory and saving `fullchain.pem` / `privkey.pem`.
 
-Run an example against Let's Encrypt staging by supplying `ACME_DOMAINS`, `ACME_CONTACT`, and `ACME_STATE_DIR`:
+Run an example using Node's built-in `--env-file` flag (see [`.env.example`](./.env.example)):
 
 ```bash
-ACME_DOMAINS="$YOUR_DOMAINS" \
-ACME_CONTACT="$YOUR_CONTACT" \
-ACME_STATE_DIR="$YOUR_STATE_DIR" \
-node examples/httpsServer.js
+cp .env.example .env
+# Fill in ACME_DOMAINS, ACME_CONTACT, and ACME_STATE_DIR in .env
+node --env-file=.env examples/httpsServer.js
 ```
 
 ## Integration Testing with Let's Encrypt Pebble
