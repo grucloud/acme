@@ -255,32 +255,34 @@ const mintNonce = (state) =>
     tap((nonce) => state.nonces.add(nonce)),
   ]);
 
-const writeResponse = ({ status, headers, body = "" }) =>
-  tap((res) =>
-    pipe(res, [
-      tap(callProp("writeHead", status, headers)),
-      tap(callProp("end", body)),
-    ]),
-  );
+const writeResponse = ({ state, status, headers, body = "" }) =>
+  pipe([
+    tap((res) =>
+      res.writeHead(status, { "Replay-Nonce": mintNonce(state), ...headers }),
+    ),
+    tap(callProp("end", body)),
+  ]);
 
 const sendResult = ({ state, result: { status, headers = {}, body = "" } }) =>
   writeResponse({
+    state,
     status,
-    headers: {
-      "Content-Type": "application/json",
-      "Replay-Nonce": mintNonce(state),
-      ...headers,
-    },
+    headers: { "Content-Type": "application/json", ...headers },
     body: pipe(body, [switchCase([isString, identity, JSON.stringify])]),
+  });
+
+const sendNewNonce = (state) =>
+  writeResponse({
+    state,
+    status: 200,
+    headers: { "Cache-Control": "no-store" },
   });
 
 const sendProblem = ({ state, err }) =>
   writeResponse({
+    state,
     status: err.status ?? 500,
-    headers: {
-      "Content-Type": "application/problem+json",
-      "Replay-Nonce": mintNonce(state),
-    },
+    headers: { "Content-Type": "application/problem+json" },
     body: JSON.stringify({
       type: err.type ?? `${ACME_ERR}serverInternal`,
       detail: err.detail ?? err.message,
@@ -764,16 +766,9 @@ const handleRequest = (state) => (req, res) =>
           assign({ pathname: ({ req: request }) => new URL(request.url, state.baseUrl).pathname }),
           switchCase([
             and([eq(get("req.method"), "GET"), eq(get("pathname"), "/directory")]),
-            ({ res: response }) =>
-              pipe(response, [sendResult({ state, result: { status: 200, body: directoryBodyOf(state) } })]),
+            pipe([get("res"), sendResult({ state, result: { status: 200, body: directoryBodyOf(state) } })]),
             and([pipe([get("req.method"), isIn(["GET", "HEAD"])]), eq(get("pathname"), "/new-nonce")]),
-            ({ res: response }) =>
-              pipe(response, [
-                writeResponse({
-                  status: 200,
-                  headers: { "Replay-Nonce": mintNonce(state), "Cache-Control": "no-store" },
-                }),
-              ]),
+            pipe([get("res"), sendNewNonce(state)]),
             eq(get("req.method"), "POST"),
             handlePost(state),
             ({ res: response, pathname }) =>

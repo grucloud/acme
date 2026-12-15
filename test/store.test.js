@@ -120,7 +120,7 @@ test("loadOrCreateKey creates and reloads private keys for both KeyPair and bare
       assert.equal(exportPrivatePem(reloaded), exportPrivatePem(created));
     }),
     assign({
-      bare: ({ barePath }) => pipe(barePath, [loadOrCreateKey(() => generateAccountKey().privateKey)]),
+      bare: pipe([get("barePath"), loadOrCreateKey(() => generateAccountKey().privateKey)]),
     }),
     tap(({ bare, barePath }) =>
       pipe(barePath, [

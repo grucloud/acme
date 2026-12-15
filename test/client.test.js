@@ -1220,7 +1220,7 @@ test("covers createAccount/createOrder optional fields, pre-valid orders, missin
         [
           (ctx) => startMockAcme(ctx, { initialAuthzStatus: "valid", immediateValidOrder: true }),
           assign({
-            dirObj: ({ directoryUrl }) => pipe(directoryUrl, [(u) => globalThis.fetch(u), callProp("json")]),
+            dirObj: pipe([get("directoryUrl"), (u) => globalThis.fetch(u), callProp("json")]),
           }),
           assign({
             directClient: ({ dirObj }) => createAcmeClient({ directory: dirObj, pollIntervalMs: 1 }),
