@@ -1,6 +1,6 @@
 {
   "name": "@grucloud/acme",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Minimal RFC 8555 (ACME v2) client for Node.js 26+ built with Rubico",
   "license": "MIT",
   "author": "Frederic Heem",
