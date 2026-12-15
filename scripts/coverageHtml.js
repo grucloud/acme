@@ -10,6 +10,7 @@ import isEmpty from "rubico/x/isEmpty.js";
 const { all, and, assign, eq, filter, forEach, get, lt, map, not, or, pipe, reduce, switchCase, tap } = rubico;
 
 const relativeTo = (baseDir) => (target) => relative(baseDir, target);
+const resolveIn = (name) => (dir) => resolve(dir, name);
 
 const isInsideOrEqual = and([
   not(eq(identity, "..")),
@@ -250,7 +251,7 @@ const renderIndexPage = ({ outDir, packageName }) => (records) =>
     </table>
   </div>
 </main></body></html>`,
-      tap((html) => writeFileSync(resolve(outDir, "index.html"), html)),
+      tap((html) => pipe(outDir, [resolveIn("index.html"), (p) => writeFileSync(p, html)])),
     ],
   );
 
@@ -266,14 +267,14 @@ export const generateCoverageHtml = ({ rootDir = process.cwd() } = {}) =>
       assign({
         records: pipe([
           get("rootDir"),
-          (dir) => resolve(dir, "coverage.lcov"),
+          resolveIn("coverage.lcov"),
           (lcovPath) => readFileSync(lcovPath, "utf8"),
           parseLcov,
         ]),
       }),
       tap(({ rootDir: dir, outDir, records }) => pipe(records, [forEach(renderFilePage({ rootDir: dir, outDir }))])),
       tap(({ outDir, packageName, records }) => pipe(records, [renderIndexPage({ outDir, packageName })])),
-      ({ outDir }) => resolve(outDir, "index.html"),
+      pipe([get("outDir"), resolveIn("index.html")]),
     ],
   );
 

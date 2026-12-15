@@ -24,7 +24,7 @@ const { and, assign, eq, filter, get, gt, map, not, pick, pipe, switchCase, tap,
 const CHALLENGE_PREFIX = "/.well-known/acme-challenge/";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-const joinIn = (dir) => (name) => join(dir, name);
+const joinIn = (name) => (dir) => join(dir, name);
 const readUtf8 = (filePath) => readFile(filePath, "utf8");
 
 const parseList = pipe([
@@ -161,17 +161,16 @@ export const startTlsServer = ({
       challenges: new Map(),
     },
     [
-      tap(({ stateDir: dir }) => mkdir(dir, { recursive: true, mode: 0o700 })),
+      tap(pipe([get("stateDir"), (dir) => mkdir(dir, { recursive: true, mode: 0o700 })])),
       assign({
-        accountKey: ({ stateDir: dir }) =>
-          pipe("account.key.pem", [joinIn(dir), loadOrCreateKey(generateAccountKey)]),
-        domainKey: ({ stateDir: dir }) =>
-          pipe("privkey.pem", [
-            joinIn(dir),
-            loadOrCreateKey(() => generateDomainKey({ type: "ec", namedCurve: "P-384" })),
-          ]),
-        accountPath: ({ stateDir: dir }) => joinIn(dir)("account.json"),
-        certPath: ({ stateDir: dir }) => joinIn(dir)("fullchain.pem"),
+        accountKey: pipe([get("stateDir"), joinIn("account.key.pem"), loadOrCreateKey(generateAccountKey)]),
+        domainKey: pipe([
+          get("stateDir"),
+          joinIn("privkey.pem"),
+          loadOrCreateKey(() => generateDomainKey({ type: "ec", namedCurve: "P-384" })),
+        ]),
+        accountPath: pipe([get("stateDir"), joinIn("account.json")]),
+        certPath: pipe([get("stateDir"), joinIn("fullchain.pem")]),
       }),
       assign({
         httpServer: ({ challenges }) => startChallengeHttpServer({ port: httpPort, challenges }),

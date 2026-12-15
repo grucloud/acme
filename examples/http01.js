@@ -16,7 +16,8 @@ import {
 
 const { all, and, assign, eq, filter, get, map, not, pipe, switchCase, tap, tryCatch } = rubico;
 
-const joinIn = (dir) => (name) => join(dir, name);
+const joinIn = (name) => (dir) => join(dir, name);
+const joinUnder = (dir) => (name) => join(dir, name);
 const writeText = (content, options = "utf8") => (filePath) => writeFile(filePath, content, options);
 
 const parseList = pipe([
@@ -45,16 +46,15 @@ const writeChallengeFile = (challengeDir) => ({ token, keyAuthorization }) =>
   pipe(
     challengeDir,
     [
-      (dir) => mkdir(dir, { recursive: true }),
-      () => token,
-      joinIn(challengeDir),
+      tap((dir) => mkdir(dir, { recursive: true })),
+      joinIn(token),
       writeText(keyAuthorization),
     ],
   );
 
 const removeChallengeFile = (challengeDir) =>
   tryCatch(
-    pipe([get("token"), joinIn(challengeDir), unlink]),
+    pipe([get("token"), joinUnder(challengeDir), unlink]),
     () => undefined,
   );
 
@@ -62,14 +62,14 @@ const writeIssuedFiles = ({ outDir, domainKey, issued }) =>
   pipe(
     outDir,
     [
-      (dir) => mkdir(dir, { recursive: true }),
+      tap((dir) => mkdir(dir, { recursive: true })),
       all([
-        () => pipe("fullchain.pem", [joinIn(outDir), writeText(issued.certificate)]),
-        () =>
+        pipe([joinIn("fullchain.pem"), writeText(issued.certificate)]),
+        (dir) =>
           pipe(domainKey, [
             get("privateKey"),
             callProp("export", { type: "pkcs8", format: "pem" }),
-            (pem) => pipe("privkey.pem", [joinIn(outDir), writeText(pem, { mode: 0o600 })]),
+            (pem) => pipe(dir, [joinIn("privkey.pem"), writeText(pem, { mode: 0o600 })]),
           ]),
       ]),
     ],
