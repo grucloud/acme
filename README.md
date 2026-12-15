@@ -259,3 +259,11 @@ npm test
 # Full coverage report + HTML report at coverage/index.html
 npm run test:coverage
 ```
+
+## Contributing & Code Style
+
+All pipelines in this repository follow the [GruCloud Rubico skill](https://github.com/grucloud/skills/blob/main/skills/rubico/SKILL.md) (see [AGENTS.md](./AGENTS.md)):
+
+```bash
+npx skills add grucloud/skills
+```
