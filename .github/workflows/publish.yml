@@ -1,0 +1,62 @@
+name: Publish
+
+# Publishes @grucloud/acme to npm using npm trusted publishing (OIDC):
+# GitHub proves to npm that this workflow runs in grucloud/acme, so no
+# long-lived NPM_TOKEN secret is needed.
+#
+# Trigger by bumping the version and pushing a tag:
+#   npm version patch   # or minor / major
+#   git push origin main --follow-tags
+# or manually from the Actions tab via "Run workflow".
+#
+# Configure once on npmjs.com (after the initial package publish or in org
+# trusted publisher settings):
+#   Settings > Trusted Publisher > GitHub Actions
+#   Owner: grucloud | Repository: acme | Workflow: publish.yml
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Set up Node.js
+        # Omit registry-url so setup-node does not write a placeholder
+        # NODE_AUTH_TOKEN into .npmrc that interferes with OIDC exchange.
+        uses: actions/setup-node@v6
+        with:
+          node-version: 26
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Syntax check
+        run: pnpm run check
+
+      - name: Test with coverage
+        run: pnpm run test:coverage
+        env:
+          CI: true
+
+      # Trusted publishing requires npm >= 11.5.1
+      - name: Update npm
+        run: npm install -g npm@latest
+
+      - name: Publish to npm
+        run: npm publish --provenance --access public --loglevel verbose

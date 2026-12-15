@@ -1,4 +1,4 @@
-# acme
+# @grucloud/acme
 
 A minimal, security-hardened **RFC 8555 (ACME v2)** client for **Node.js 26+**, implemented with [Rubico](https://rubico.land/) pipelines, zero external dependencies other than `rubico`, and zero `class` declarations.
 
@@ -21,7 +21,7 @@ A minimal, security-hardened **RFC 8555 (ACME v2)** client for **Node.js 26+**, 
 ## Install
 
 ```bash
-pnpm install
+pnpm add @grucloud/acme
 ```
 
 ## Quick Start
@@ -36,7 +36,7 @@ import {
   generateAccountKey,
   generateDomainKey,
   LETS_ENCRYPT_STAGING,
-} from "./index.js";
+} from "@grucloud/acme";
 
 const webroot = "/var/www/html/.well-known/acme-challenge";
 const client = await createAcmeClient({ directoryUrl: LETS_ENCRYPT_STAGING });
