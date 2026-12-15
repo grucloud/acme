@@ -12,12 +12,13 @@ import isString from "rubico/x/isString.js";
 import prepend from "rubico/x/prepend.js";
 import { der, generateAccountKey, isPlainObject, pemToLeafDerBase64Url } from "./crypto.js";
 
-const { all, and, assign, eq, every, get, gte, lte, map, not, or, pick, pipe, switchCase, tap, tryCatch } = rubico;
+const { all, and, assign, eq, every, get, gte, lte, map, not, or, pick, pipe, some, switchCase, tap, tryCatch } = rubico;
 
 const ACME_ERR = "urn:ietf:params:acme:error:";
 const DEFAULT_HOST = "127.0.0.1";
 const MAX_CN_BYTES = 64;
 const FINALIZE_SUFFIX = "/finalize";
+const PRIVATE_JWK_FIELDS = ["d", "p", "q", "dp", "dq", "qi"];
 
 const OID_BASIC_CONSTRAINTS = [0x55, 0x1d, 0x13];
 const OID_KEY_USAGE = [0x55, 0x1d, 0x0f];
@@ -25,11 +26,34 @@ const OID_EXT_KEY_USAGE = [0x55, 0x1d, 0x25];
 const OID_SERVER_AUTH = [0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01];
 
 const VERIFY_SPECS = new Map([
-  ["ES384", { hash: "sha384", verifyKey: (key) => ({ key, dsaEncoding: "ieee-p1363" }) }],
-  ["ES512", { hash: "sha512", verifyKey: (key) => ({ key, dsaEncoding: "ieee-p1363" }) }],
-  ["RS256", { hash: "sha256", verifyKey: identity }],
+  [
+    "ES384",
+    {
+      hash: "sha384",
+      verifyKey: (key) => ({ key, dsaEncoding: "ieee-p1363" }),
+      matchesKey: and([eq(get("asymmetricKeyType"), "ec"), eq(get("asymmetricKeyDetails.namedCurve"), "secp384r1")]),
+    },
+  ],
+  [
+    "ES512",
+    {
+      hash: "sha512",
+      verifyKey: (key) => ({ key, dsaEncoding: "ieee-p1363" }),
+      matchesKey: and([eq(get("asymmetricKeyType"), "ec"), eq(get("asymmetricKeyDetails.namedCurve"), "secp521r1")]),
+    },
+  ],
+  [
+    "RS256",
+    {
+      hash: "sha256",
+      verifyKey: identity,
+      matchesKey: eq(get("asymmetricKeyType"), "rsa"),
+    },
+  ],
 ]);
 const SUPPORTED_ALGS = [...VERIFY_SPECS.keys()];
+const formatHost = switchCase([callProp("includes", ":"), pipe([prepend("["), append("]")]), identity]);
+const hasPrivateJwkField = (jwk) => pipe(PRIVATE_JWK_FIELDS, [some((k) => Object.hasOwn(jwk, k))]);
 
 const DER_VERSION_V3 = der.derContext(0)([Buffer.from([0x02, 0x01, 0x02])]);
 const DER_ECDSA_SHA384_ALG = der.derSequence([der.derOid(der.OID_ECDSA_SHA384)]);
@@ -334,25 +358,33 @@ const verifyJwsKey = (state) =>
         thumbprint: get("account.thumbprint"),
       }),
     ]),
-    tryCatch(
-      pipe([
-        assign({ publicKey: pipe([get("header.jwk"), jwkToPublicKey]) }),
-        assign({ thumbprint: pipe([get("publicKey"), thumbprintOf]) }),
-      ]),
-      failAcme(400, "badPublicKey", "Invalid JWK in JWS header."),
-    ),
+    switchCase([
+      pipe([get("header.jwk"), and([isPlainObject, not(hasPrivateJwkField)])]),
+      tryCatch(
+        pipe([
+          assign({ publicKey: pipe([get("header.jwk"), jwkToPublicKey]) }),
+          assign({ thumbprint: pipe([get("publicKey"), thumbprintOf]) }),
+        ]),
+        failAcme(400, "badPublicKey", "Invalid JWK in JWS header."),
+      ),
+      failAcme(400, "badPublicKey", "JWK must be a public key object."),
+    ]),
   ]);
 
 const verifyJwsSignature = ({ jws, header, publicKey }) =>
   pipe(header.alg, [
     (alg) => VERIFY_SPECS.get(alg),
-    (spec) =>
-      verify(
-        spec.hash,
-        Buffer.from(`${jws.protected}.${jws.payload}`),
-        spec.verifyKey(publicKey),
-        Buffer.from(jws.signature, "base64url"),
-      ),
+    switchCase([
+      (spec) => spec.matchesKey(publicKey),
+      (spec) =>
+        verify(
+          spec.hash,
+          Buffer.from(`${jws.protected}.${jws.payload}`),
+          spec.verifyKey(publicKey),
+          Buffer.from(jws.signature, "base64url"),
+        ),
+      failAcme(400, "badPublicKey", "JWS key does not match signature algorithm."),
+    ]),
     switchCase([Boolean, identity, failAcme(400, "malformed", "Invalid JWS signature.")]),
   ]);
 
@@ -404,6 +436,13 @@ const requireKidAccount = switchCase([
   failAcme(400, "malformed", "Endpoint requires account kid authentication."),
 ]);
 
+const requireAccountOwner = (ownerPath) =>
+  switchCase([
+    (ctx) => pipe(ctx, [eq(get(ownerPath), ctx.account.url)]),
+    identity,
+    failAcme(403, "unauthorized", "Account does not own this resource."),
+  ]);
+
 const requirePostAsGet = switchCase([
   eq(get("payload"), ""),
   identity,
@@ -436,6 +475,8 @@ const handleNewAccount = (state) =>
   switchCase([
     get("account"),
     failAcme(400, "malformed", "newAccount requires JWK, not kid."),
+    pipe([get("payload"), not(isPlainObject)]),
+    failAcme(400, "malformed", "newAccount requires a JSON object payload."),
     pipe([
       assign({ existing: pipe([get("thumbprint"), (t) => state.accountsByThumbprint.get(t)]) }),
       switchCase([
@@ -451,7 +492,7 @@ const handleNewAccount = (state) =>
     ]),
   ]);
 
-const createAuthzForIdentifier = (state) => ({ orderUrl, identifier }) =>
+const createAuthzForIdentifier = (state) => ({ orderUrl, accountUrl, identifier }) =>
   pipe(
     {
       authzPath: `/authz/${(state.authzSeq += 1)}`,
@@ -479,13 +520,19 @@ const createAuthzForIdentifier = (state) => ({ orderUrl, identifier }) =>
       }),
       tap(({ authzPath, authz, challengePath, challenge }) =>
         pipe(state, [
-          tap((s) => s.authzs.set(authzPath, { authz, orderUrl })),
-          tap((s) => s.challenges.set(challengePath, { challenge, authzPath, orderUrl })),
+          tap((s) => s.authzs.set(authzPath, { authz, orderUrl, accountUrl })),
+          tap((s) => s.challenges.set(challengePath, { challenge, authzPath, orderUrl, accountUrl })),
         ]),
       ),
       get("authzUrl"),
     ],
   );
+
+const isValidIdentifier = and([
+  isPlainObject,
+  eq(get("type"), "dns"),
+  pipe([get("value"), and([isString, not(isEmpty)])]),
+]);
 
 const handleNewOrder = (state) =>
   pipe([
@@ -495,6 +542,11 @@ const handleNewOrder = (state) =>
       identity,
       failAcme(400, "malformed", "Order requires non-empty identifiers array."),
     ]),
+    switchCase([
+      pipe([get("payload.identifiers"), every(isValidIdentifier)]),
+      identity,
+      failAcme(400, "unsupportedIdentifier", "Order identifiers must be non-empty DNS names."),
+    ]),
     ({ payload, account }) =>
       pipe(
         `/order/${(state.orderSeq += 1)}`,
@@ -503,7 +555,7 @@ const handleNewOrder = (state) =>
           assign({
             authorizations: ({ orderUrl }) =>
               pipe(payload.identifiers, [
-                map((identifier) => createAuthzForIdentifier(state)({ orderUrl, identifier })),
+                map((identifier) => createAuthzForIdentifier(state)({ orderUrl, accountUrl: account.url, identifier })),
               ]),
           }),
           assign({
@@ -542,7 +594,7 @@ const validateHttp01 = (state) => ({ challenge, identifier, account }) =>
     [
       (expected) => ({
         expected,
-        url: `http://${state.httpHost}:${state.httpPort}/.well-known/acme-challenge/${challenge.token}`,
+        url: `http://${formatHost(state.httpHost)}:${state.httpPort}/.well-known/acme-challenge/${challenge.token}`,
       }),
       tryCatch(
         ({ url, expected }) =>
@@ -570,61 +622,104 @@ const validateHttp01 = (state) => ({ challenge, identifier, account }) =>
     ],
   );
 
-const updateOrderAfterChallenge = (state) => ({ orderPath, challenge, authz, result }) =>
+const setOrderStatus = (state) => ({ orderPath, status }) =>
   pipe(orderPath, [
-    (path) => state.orders.get(path),
-    tap(() =>
-      pipe(result, [
-        switchCase([
-          get("ok"),
-          () => [Object.assign(challenge, { status: "valid" }), Object.assign(authz, { status: "valid" })],
-          ({ detail }) => [
-            Object.assign(challenge, {
-              status: "invalid",
-              error: { type: `${ACME_ERR}unauthorized`, detail },
+    (p) => state.orders.get(p),
+    assign({ order: pipe([get("order"), assign({ status: () => status })]) }),
+    tap((updated) => state.orders.set(orderPath, updated)),
+  ]);
+
+const updateOrderAfterChallenge = (state) =>
+  pipe([
+    assign({
+      updatedChallenge: switchCase([
+        get("result.ok"),
+        pipe([get("challengeEntry.challenge"), assign({ status: () => "valid" })]),
+        ({ challengeEntry, result }) =>
+          pipe(challengeEntry.challenge, [
+            assign({
+              status: () => "invalid",
+              error: () => ({ type: `${ACME_ERR}unauthorized`, detail: result.detail }),
             }),
-            Object.assign(authz, { status: "invalid" }),
-          ],
-        ]),
-      ]),
-    ),
-    tap((orderEntry) =>
-      pipe(orderEntry.authzPaths, [
-        every(pipe([(path) => state.authzs.get(path), eq(get("authz.status"), "valid")])),
-        switchCase([
-          Boolean,
-          () => Object.assign(orderEntry.order, { status: "ready" }),
-          switchCase([
-            () => result.ok,
-            identity,
-            () => Object.assign(orderEntry.order, { status: "invalid" }),
           ]),
+      ]),
+    }),
+    assign({
+      updatedChallengeEntry: ({ challengeEntry, updatedChallenge }) =>
+        pipe(challengeEntry, [assign({ challenge: () => updatedChallenge })]),
+      updatedAuthzEntry: ({ authzEntry, updatedChallenge }) =>
+        pipe(authzEntry, [
+          assign({
+            authz: pipe([
+              get("authz"),
+              assign({
+                status: () => updatedChallenge.status,
+                challenges: () => [updatedChallenge],
+              }),
+            ]),
+          }),
         ]),
+    }),
+    tap(({ challengePath, updatedChallengeEntry }) =>
+      state.challenges.set(challengePath, updatedChallengeEntry),
+    ),
+    tap(({ challengeEntry, updatedAuthzEntry }) =>
+      state.authzs.set(challengeEntry.authzPath, updatedAuthzEntry),
+    ),
+    tap(({ challengeEntry, result }) =>
+      pipe(new URL(challengeEntry.orderUrl).pathname, [
+        (orderPath) => ({
+          orderPath,
+          orderEntry: state.orders.get(orderPath),
+        }),
+        tap(({ orderPath, orderEntry }) =>
+          pipe(orderEntry.authzPaths, [
+            every(pipe([(p) => state.authzs.get(p), eq(get("authz.status"), "valid")])),
+            switchCase([
+              Boolean,
+              () => setOrderStatus(state)({ orderPath, status: "ready" }),
+              switchCase([
+                () => result.ok,
+                identity,
+                () => setOrderStatus(state)({ orderPath, status: "invalid" }),
+              ]),
+            ]),
+          ]),
+        ),
       ]),
     ),
+    get("updatedChallengeEntry"),
   ]);
 
 const handleChallenge = (state) =>
   pipe([
     requireKidAccount,
     assign({ challengeEntry: pipe([get("pathname"), (p) => state.challenges.get(p)]) }),
-    assign({ authzEntry: pipe([get("challengeEntry.authzPath"), (p) => state.authzs.get(p)]) }),
-    assign({
-      result: ({ account, challengeEntry, authzEntry }) =>
-        validateHttp01(state)({
-          challenge: challengeEntry.challenge,
-          identifier: authzEntry.authz.identifier,
-          account,
+    requireAccountOwner("challengeEntry.accountUrl"),
+    switchCase([
+      eq(get("challengeEntry.challenge.status"), "pending"),
+      pipe([
+        assign({ authzEntry: pipe([get("challengeEntry.authzPath"), (p) => state.authzs.get(p)]) }),
+        assign({
+          result: ({ account, challengeEntry, authzEntry }) =>
+            validateHttp01(state)({
+              challenge: challengeEntry.challenge,
+              identifier: authzEntry.authz.identifier,
+              account,
+            }),
         }),
-    }),
-    tap(({ challengeEntry, authzEntry, result }) =>
-      updateOrderAfterChallenge(state)({
-        orderPath: new URL(challengeEntry.orderUrl).pathname,
-        challenge: challengeEntry.challenge,
-        authz: authzEntry.authz,
-        result,
-      }),
-    ),
+        assign({
+          challengeEntry: ({ pathname, challengeEntry, authzEntry, result }) =>
+            updateOrderAfterChallenge(state)({
+              challengePath: pathname,
+              challengeEntry,
+              authzEntry,
+              result,
+            }),
+        }),
+      ]),
+      identity,
+    ]),
     pipe([get("challengeEntry.challenge"), serializeChallenge, (body) => ({ status: 200, body })]),
   ]);
 
@@ -633,9 +728,9 @@ const finalizeOrderPath = callProp("slice", 0, -FINALIZE_SUFFIX.length);
 const handleFinalize = (state) =>
   pipe([
     requireKidAccount,
-    assign({
-      orderEntry: pipe([get("pathname"), finalizeOrderPath, (p) => state.orders.get(p)]),
-    }),
+    assign({ orderPath: pipe([get("pathname"), finalizeOrderPath]) }),
+    assign({ orderEntry: pipe([get("orderPath"), (p) => state.orders.get(p)]) }),
+    requireAccountOwner("orderEntry.accountUrl"),
     switchCase([
       eq(get("orderEntry.order.status"), "ready"),
       identity,
@@ -659,12 +754,14 @@ const handleFinalize = (state) =>
         }),
     }),
     assign({ chainPem: ({ leafPem }) => `${leafPem}${state.ca.caCertPem}` }),
-    tap(({ certPath, chainPem, leafPem, leafPublicKey }) =>
+    tap(({ certPath, chainPem, leafPem, leafPublicKey, account }) =>
       pipe(leafPem, [
         pemToLeafDerBase64Url,
         (leafDerB64) => ({
+          certPath,
           chainPem,
           leafDerB64,
+          accountUrl: account.url,
           publicKeyThumbprint: thumbprintOf(leafPublicKey),
           revoked: false,
         }),
@@ -672,13 +769,19 @@ const handleFinalize = (state) =>
         tap((record) => state.certsByDer.set(record.leafDerB64, record)),
       ]),
     ),
-    tap(({ orderEntry, certPath }) =>
-      Object.assign(orderEntry.order, {
-        status: "valid",
-        certificate: `${state.baseUrl}${certPath}`,
-      }),
-    ),
-    ({ orderEntry }) => ({ status: 200, body: orderEntry.order }),
+    assign({
+      orderEntry: ({ orderEntry, certPath }) =>
+        pipe(orderEntry, [
+          assign({
+            order: pipe([
+              get("order"),
+              assign({ status: () => "valid", certificate: () => `${state.baseUrl}${certPath}` }),
+            ]),
+          }),
+        ]),
+    }),
+    tap(({ orderPath, orderEntry }) => state.orders.set(orderPath, orderEntry)),
+    all({ status: () => 200, body: get("orderEntry.order") }),
   ]);
 
 const handleRevokeCert = (state) =>
@@ -696,11 +799,21 @@ const handleRevokeCert = (state) =>
       identity,
     ]),
     switchCase([
-      or([get("account"), ({ thumbprint, certRecord }) => thumbprint === certRecord.publicKeyThumbprint]),
+      or([
+        and([get("account"), (ctx) => pipe(ctx, [eq(get("certRecord.accountUrl"), ctx.account.url)])]),
+        (ctx) => pipe(ctx, [eq(get("certRecord.publicKeyThumbprint"), ctx.thumbprint)]),
+      ]),
       identity,
       failAcme(403, "unauthorized", "JWK does not match certificate public key."),
     ]),
-    tap(({ certRecord }) => Object.assign(certRecord, { revoked: true })),
+    tap(
+      pipe([
+        get("certRecord"),
+        assign({ revoked: () => true }),
+        tap((record) => state.certsByUrl.set(record.certPath, record)),
+        tap((record) => state.certsByDer.set(record.leafDerB64, record)),
+      ]),
+    ),
     () => ({ status: 200, body: "" }),
   ]);
 
@@ -708,7 +821,9 @@ const handlePostAsGet = (lookup, toResult) =>
   pipe([
     requireKidAccount,
     requirePostAsGet,
-    pipe([get("pathname"), lookup, toResult]),
+    assign({ entry: pipe([get("pathname"), lookup]) }),
+    requireAccountOwner("entry.accountUrl"),
+    pipe([get("entry"), toResult]),
   ]);
 
 const dispatchPost = (state) =>
@@ -827,7 +942,7 @@ export const createAcmeServer = ({
           callProp("address"),
           get("port"),
           String,
-          prepend(`http://${host}:`),
+          prepend(`http://${formatHost(host)}:`),
         ]),
       }),
       tap((state) => state.server.on("request", handleRequest(state))),

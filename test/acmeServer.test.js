@@ -22,7 +22,7 @@ import {
 } from "../index.js";
 import { closeHttpServer } from "./helpers.js";
 
-const { assign, eq, get, lt, map, pipe, switchCase, tap } = rubico;
+const { all, assign, eq, get, lt, map, pipe, switchCase, tap } = rubico;
 
 const rawPost = (url) => (body) =>
   pipe(body, [
@@ -577,6 +577,337 @@ test("createAcmeServer handles account, order, HTTP-01 failure, CSR, POST-as-GET
               eq(get("type"), "urn:ietf:params:acme:error:alreadyRevoked"),
             ),
         ]),
+    ],
+  ),
+);
+
+test("createAcmeServer enforces account ownership across orders, authzs, challenges, finalize, certs, and revoke", (context) =>
+  pipe(new Map(), [
+    (challenges) => ({ challenges }),
+    assign({
+      httpServer: pipe([
+        get("challenges"),
+        startChallengeHttpServer({ port: 0 }),
+        tap((s) => context.after(closeHttpServer(s))),
+      ]),
+    }),
+    assign({
+      acme: ({ httpServer }) =>
+        pipe({ httpPort: httpServer.address().port }, [
+          createAcmeServer,
+          tap((s) => context.after(() => s.close())),
+        ]),
+    }),
+    assign({
+      client: ({ acme }) => createAcmeClient({ directoryUrl: acme.directoryUrl, pollIntervalMs: 1 }),
+      keyA: generateAccountKey,
+      keyB: generateAccountKey,
+    }),
+    assign({
+      acctA: ({ client, keyA }) => client.createAccount({ accountKey: keyA, termsOfServiceAgreed: true }),
+      acctB: ({ client, keyB }) => client.createAccount({ accountKey: keyB, termsOfServiceAgreed: true }),
+    }),
+    assign({
+      orderA: ({ client, keyA, acctA }) =>
+        client.createOrder({ accountKey: keyA, accountUrl: acctA.url, domains: ["owner.example"] }),
+    }),
+    assign({
+      authzA: ({ client, keyA, acctA, orderA }) =>
+        client.getAuthorization({
+          accountKey: keyA,
+          accountUrl: acctA.url,
+          authzUrl: orderA.order.authorizations[0],
+        }),
+    }),
+    // Account B cannot read Account A's order or authz, nor trigger Account A's challenge
+    tap(({ client, keyB, acctB, orderA }) =>
+      assert.rejects(
+        () => client.getOrder({ accountKey: keyB, accountUrl: acctB.url, orderUrl: orderA.url }),
+        eq(get("type"), "urn:ietf:params:acme:error:unauthorized"),
+      ),
+    ),
+    tap(({ client, keyB, acctB, orderA }) =>
+      assert.rejects(
+        () =>
+          client.getAuthorization({
+            accountKey: keyB,
+            accountUrl: acctB.url,
+            authzUrl: orderA.order.authorizations[0],
+          }),
+        eq(get("type"), "urn:ietf:params:acme:error:unauthorized"),
+      ),
+    ),
+    tap(({ client, keyB, acctB, authzA }) =>
+      assert.rejects(
+        () =>
+          client.triggerChallenge({
+            accountKey: keyB,
+            accountUrl: acctB.url,
+            challengeUrl: authzA.challenges[0].url,
+          }),
+        eq(get("type"), "urn:ietf:params:acme:error:unauthorized"),
+      ),
+    ),
+    // Account A solves the challenge so the order becomes ready
+    tap(({ challenges, authzA }) =>
+      challenges.set(authzA.challenges[0].token, authzA.challenges[0].keyAuthorization),
+    ),
+    tap(({ client, keyA, acctA, authzA }) =>
+      pipe(
+        client.triggerChallenge({
+          accountKey: keyA,
+          accountUrl: acctA.url,
+          challengeUrl: authzA.challenges[0].url,
+        }),
+        [(res) => assert.equal(res.status, "valid")],
+      ),
+    ),
+    // Removing token must not downgrade an already-valid challenge when re-triggered
+    tap(({ challenges, authzA }) => challenges.delete(authzA.challenges[0].token)),
+    tap(({ client, keyA, acctA, authzA }) =>
+      pipe(
+        client.triggerChallenge({
+          accountKey: keyA,
+          accountUrl: acctA.url,
+          challengeUrl: authzA.challenges[0].url,
+        }),
+        [(res) => assert.equal(res.status, "valid")],
+      ),
+    ),
+    assign({ domainKey: () => generateDomainKey({ type: "ec", namedCurve: "P-384" }) }),
+    assign({ csr: ({ domainKey }) => createCsr({ domains: ["owner.example"], domainKey }) }),
+    // Account B cannot finalize Account A's order
+    tap(({ client, keyB, acctB, orderA, csr }) =>
+      assert.rejects(
+        () =>
+          client.finalizeOrder({
+            accountKey: keyB,
+            accountUrl: acctB.url,
+            finalizeUrl: orderA.order.finalize,
+            csr: csr.base64url,
+          }),
+        eq(get("type"), "urn:ietf:params:acme:error:unauthorized"),
+      ),
+    ),
+    // Account A finalizes the order and obtains the certificate
+    assign({
+      finalized: ({ client, keyA, acctA, orderA, csr }) =>
+        client.finalizeOrder({
+          accountKey: keyA,
+          accountUrl: acctA.url,
+          finalizeUrl: orderA.order.finalize,
+          csr: csr.base64url,
+        }),
+    }),
+    assign({
+      certPem: ({ client, keyA, acctA, finalized }) =>
+        client.downloadCertificate({
+          accountKey: keyA,
+          accountUrl: acctA.url,
+          certificateUrl: finalized.certificate,
+        }),
+    }),
+    // Account B cannot download or revoke Account A's certificate via kid
+    tap(({ client, keyB, acctB, finalized }) =>
+      assert.rejects(
+        () =>
+          client.downloadCertificate({
+            accountKey: keyB,
+            accountUrl: acctB.url,
+            certificateUrl: finalized.certificate,
+          }),
+        eq(get("type"), "urn:ietf:params:acme:error:unauthorized"),
+      ),
+    ),
+    ({ client, keyB, acctB, certPem }) =>
+      assert.rejects(
+        () => client.revokeCertificate({ accountKey: keyB, accountUrl: acctB.url, certificatePem: certPem }),
+        eq(get("type"), "urn:ietf:params:acme:error:unauthorized"),
+      ),
+  ]));
+
+test("createAcmeServer validates JWK/alg compatibility, private JWK fields, order identifiers, newAccount payload, and IPv6 httpHost", (context) =>
+  pipe(
+    { requestedUrls: [] },
+    [
+      assign({
+        acme: ({ requestedUrls }) =>
+          pipe(
+            {
+              httpHost: "::1",
+              httpPort: 5002,
+              fetch: (url) =>
+                pipe(url, [
+                  tap((u) => requestedUrls.push(u)),
+                  () => ({ status: 500, text: () => Promise.resolve("stop") }),
+                ]),
+            },
+            [createAcmeServer, tap((s) => context.after(() => s.close()))],
+          ),
+        key: generateAccountKey,
+        rsaKey: () => generateKeyPairSync("rsa", { modulusLength: 3072 }),
+        p256Key: () => generateKeyPairSync("ec", { namedCurve: "P-256" }),
+      }),
+      assign({
+        client: ({ acme }) => createAcmeClient({ directoryUrl: acme.directoryUrl, pollIntervalMs: 1 }),
+      }),
+      assign({
+        acct: ({ client, key }) => client.createAccount({ accountKey: key, termsOfServiceAgreed: true }),
+      }),
+      // Non-object & private JWK rejected in header.jwk
+      tap(({ acme }) =>
+        pipe(acme.directoryUrl, [
+          getFreshNonce,
+          ({ newAccount, nonce }) =>
+            checkProblemPost({
+              url: newAccount,
+              body: craftRawJws({ header: { alg: "ES384", nonce, url: newAccount, jwk: "not-a-jwk" } }),
+              expectedStatus: 400,
+              expectedType: "urn:ietf:params:acme:error:badPublicKey",
+            }),
+        ]),
+      ),
+      tap(({ acme, key }) =>
+        pipe(acme.directoryUrl, [
+          getFreshNonce,
+          ({ newAccount, nonce }) =>
+            pipe(
+              {
+                header: { alg: "ES384", nonce, url: newAccount, jwk: key.privateKey.export({ format: "jwk" }) },
+                payload: toBase64Url(JSON.stringify({ termsOfServiceAgreed: true })),
+              },
+              [
+                ({ header, payload }) => ({
+                  protected: toBase64Url(JSON.stringify(header)),
+                  payload,
+                }),
+                assign({
+                  signature: ({ protected: prot, payload }) =>
+                    sign("sha384", Buffer.from(`${prot}.${payload}`), {
+                      key: key.privateKey,
+                      dsaEncoding: "ieee-p1363",
+                    }).toString("base64url"),
+                }),
+                (body) =>
+                  checkProblemPost({
+                    url: newAccount,
+                    body,
+                    expectedStatus: 400,
+                    expectedType: "urn:ietf:params:acme:error:badPublicKey",
+                  }),
+              ],
+            ),
+        ]),
+      ),
+      // Mismatched alg/key: ES384 with RSA key, and ES384 with phased-out P-256 EC key
+      tap(({ acme, rsaKey, p256Key }) =>
+        pipe(
+          [
+            {
+              jwk: rsaKey.publicKey.export({ format: "jwk" }),
+              signKey: rsaKey.privateKey,
+            },
+            {
+              jwk: p256Key.publicKey.export({ format: "jwk" }),
+              signKey: { key: p256Key.privateKey, dsaEncoding: "ieee-p1363" },
+            },
+          ],
+          [
+            map.series(({ jwk, signKey }) =>
+              pipe(acme.directoryUrl, [
+                getFreshNonce,
+                ({ newAccount, nonce }) =>
+                  pipe(
+                    {
+                      protected: toBase64Url(JSON.stringify({ alg: "ES384", nonce, url: newAccount, jwk })),
+                      payload: toBase64Url(JSON.stringify({ termsOfServiceAgreed: true })),
+                    },
+                    [
+                      assign({
+                        signature: ({ protected: prot, payload }) =>
+                          sign("sha384", Buffer.from(`${prot}.${payload}`), signKey).toString("base64url"),
+                      }),
+                      (body) =>
+                        checkProblemPost({
+                          url: newAccount,
+                          body,
+                          expectedStatus: 400,
+                          expectedType: "urn:ietf:params:acme:error:badPublicKey",
+                        }),
+                    ],
+                  ),
+              ]),
+            ),
+          ],
+        ),
+      ),
+      // POST-as-GET empty payload rejected on /new-account
+      tap(({ acme, key }) =>
+        pipe(acme.directoryUrl, [
+          getFreshNonce,
+          ({ newAccount, nonce }) =>
+            checkProblemPost({
+              url: newAccount,
+              body: signJws({ payload: "", url: newAccount, nonce, accountKey: key }),
+              expectedStatus: 400,
+              expectedType: "urn:ietf:params:acme:error:malformed",
+            }),
+        ]),
+      ),
+      // Invalid order identifiers rejected cleanly with unsupportedIdentifier
+      tap(({ acme, key, acct }) =>
+        pipe(
+          [
+            ["bad"],
+            [{ type: "ip", value: "127.0.0.1" }],
+            [{ type: "dns", value: 123 }],
+            [{ type: "dns", value: "" }],
+          ],
+          [
+            map.series((identifiers) =>
+              pipe(acme.directoryUrl, [
+                getFreshNonce,
+                ({ newOrder, nonce }) =>
+                  checkProblemPost({
+                    url: newOrder,
+                    body: signJws({
+                      payload: { identifiers },
+                      url: newOrder,
+                      nonce,
+                      accountKey: key,
+                      accountUrl: acct.url,
+                    }),
+                    expectedStatus: 400,
+                    expectedType: "urn:ietf:params:acme:error:unsupportedIdentifier",
+                  }),
+              ]),
+            ),
+          ],
+        ),
+      ),
+      // IPv6 httpHost is bracketed in HTTP-01 callback URL
+      assign({
+        order: ({ client, key, acct }) =>
+          client.createOrder({ accountKey: key, accountUrl: acct.url, domains: ["ipv6.example"] }),
+      }),
+      assign({
+        authz: ({ client, key, acct, order }) =>
+          client.getAuthorization({
+            accountKey: key,
+            accountUrl: acct.url,
+            authzUrl: order.order.authorizations[0],
+          }),
+      }),
+      tap(({ client, key, acct, authz, requestedUrls }) =>
+        pipe(
+          client.triggerChallenge({
+            accountKey: key,
+            accountUrl: acct.url,
+            challengeUrl: authz.challenges[0].url,
+          }),
+          [() => assert.ok(requestedUrls[0].startsWith("http://[::1]:5002/.well-known/acme-challenge/"))],
+        ),
+      ),
     ],
   ),
 );
