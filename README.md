@@ -15,7 +15,7 @@ A minimal, security-hardened **RFC 8555 (ACME v2)** client for **Node.js 26+**.
   - Streams response bodies with a configurable `maxResponseBytes` cap (cancelling the stream immediately on overflow) and per-request `AbortSignal.timeout(timeoutMs)`.
   - Validates RFC 8555 challenge `token` and `Replay-Nonce` headers as base64url, caps and rotates the LIFO nonce pool, and flushes stale nonces on `badNonce`.
   - Normalizes and deduplicates domains to Punycode A-labels (RFC 8555 §7.1.4), rejects IP literals / single-label domains / invalid wildcards, and omits Subject `CN` when > 64 bytes (RFC 5280).
-- **100% test coverage:** 100% lines, 100% branches, and 100% functions across `client.js`, `crypto.js`, `http.js`, `manager.js`, `store.js`, and `index.js`.
+- **100% test coverage:** 100% lines, 100% branches, and 100% functions across `client.js`, `crypto.js`, `http.js`, `manager.js`, `store.js`, `acmeServer.js`, and `index.js`.
 
 ## Requirements
 
@@ -87,7 +87,7 @@ $ACME_STATE_DIR/        # chmod 700, owned by the Node.js service user (e.g. /va
 ```
 
 - **Linux / systemd:** Use `StateDirectory=<app>` in your unit file (`examples/httpsServer.js` automatically falls back to `$STATE_DIRECTORY/acme`).
-- **Docker / Kubernetes:** Mount a persistent volume at `$ACME_STATE_DIR`.
+- **Node / CI containers:** Mount a persistent volume at `$ACME_STATE_DIR`.
 - **Avoid:** `/tmp`, ephemeral container layers, or committing keys to git.
 
 ### Wildcard Certificates (`dns-01`)
@@ -147,25 +147,30 @@ cp .env.example .env
 node --env-file=.env examples/httpsServer.js
 ```
 
-## Integration Testing with Let's Encrypt Pebble
+## Local Testing Without Docker
 
-You can run the end-to-end integration test (`test/integration.test.js`) locally against [Pebble](https://github.com/letsencrypt/pebble), Let's Encrypt's official ACME v2 test server:
+Use `createAcmeServer` (imported from `@grucloud/acme` or `@grucloud/acme/acmeServer`) to run full end-to-end HTTP-01 tests (including JWS verification, real HTTP-01 callbacks, X.509 v3 certificate issuance signed by an ephemeral test CA, renewal, and revocation) entirely in Node.js with zero external binaries or containers:
 
-```bash
-# 1. Start Pebble (with HTTP-01 pointing at host port 5002)
-docker run --rm -p 14000:14000 -e PEBBLE_VA_NOSLEEP=1 \
-  ghcr.io/letsencrypt/pebble:latest \
-  -config /test/config/pebble-config.json -strict
+```js
+import { createAcmeClient, createAcmeServer, startChallengeHttpServer } from "@grucloud/acme";
 
-# 2. Run the integration test against Pebble
-NODE_TLS_REJECT_UNAUTHORIZED=0 \
-ACME_INTEGRATION_DIRECTORY_URL=https://127.0.0.1:14000/dir \
-ACME_INTEGRATION_DOMAIN=localhost.localdomain \
-ACME_INTEGRATION_HTTP_PORT=5002 \
-npm run test:integration
+const challenges = new Map();
+const challengeServer = await startChallengeHttpServer({ port: 0 })(challenges);
+const acmeServer = await createAcmeServer({
+  httpPort: challengeServer.address().port,
+});
+
+const client = await createAcmeClient({
+  directoryUrl: acmeServer.directoryUrl,
+  pollIntervalMs: 10,
+});
 ```
 
-`test/integration.test.js` is automatically skipped during `npm test` unless `ACME_INTEGRATION_DIRECTORY_URL` is set.
+Run the built-in end-to-end integration tests with:
+
+```bash
+npm run test:integration
+```
 
 ## API Reference
 
@@ -216,6 +221,10 @@ Fetches the ACME directory upfront (unless `directory` is supplied) and returns 
 - `loadOrRenewCertificate({ renewBeforeDays })({ certPath, renew })` — Reuses a fresh certificate from disk, or calls `renew()` and atomically saves `fullchain.pem` (`0o644`).
 - `writeAtomic({ path, mode })(content)` — Atomically writes `<path>.tmp` and renames to `path`.
 - `exportPrivatePem(key)` — Exports a `KeyObject` private key as PKCS#8 PEM.
+
+### ACME Server (`createAcmeServer`)
+
+- `createAcmeServer({ port, host, httpHost, httpPort, certValidityDays, fetch })` (exported from `@grucloud/acme` and `@grucloud/acme/acmeServer`) — Starts a local in-process RFC 8555 ACME v2 test server supporting HTTP-01 and X.509 v3 certificate signing without Docker. Returns `{ url, directoryUrl, port, caCertPem, server, close }`.
 
 ### Crypto & Low-Level Exports
 

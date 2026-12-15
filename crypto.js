@@ -399,3 +399,20 @@ export const pemToLeafDerBase64Url = pipe([
   assertCond(gt(size, 0), "Invalid PEM certificate."),
   toBase64Url,
 ]);
+
+// Internal DER/PEM helpers shared with the local ACME test server
+export const der = {
+  derTag,
+  derSequence,
+  derSet,
+  derContext,
+  derOid,
+  derOctetString,
+  derBitString,
+  derUtf8String,
+  derDnsName,
+  derToPem,
+  OID_CN,
+  OID_SAN,
+  OID_ECDSA_SHA384,
+};

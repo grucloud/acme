@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
-import { readFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFile, stat } from "node:fs/promises";
 import { test } from "node:test";
+import rubico from "rubico";
+import append from "rubico/x/append.js";
+import identity from "rubico/x/identity.js";
 import {
   ensureStateDir,
   exportPrivatePem,
@@ -16,6 +16,9 @@ import {
   readCert,
   writeAtomic,
 } from "../index.js";
+import { joinIn, makeTempDir } from "./helpers.js";
+
+const { all, assign, get, pipe, tap } = rubico;
 
 const makeSelfSignedCertPem = (days) =>
   execFileSync(
@@ -38,122 +41,215 @@ const makeSelfSignedCertPem = (days) =>
     { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
   );
 
-test("ensureStateDir validates input and creates state directory with 0o700 permissions", async (context) => {
-  await assert.rejects(() => ensureStateDir(""), /stateDir is required/);
-  await assert.rejects(() => ensureStateDir(null), /stateDir is required/);
+test("ensureStateDir validates input and creates state directory with 0o700 permissions", (context) =>
+  pipe(
+    [
+      () => assert.rejects(() => ensureStateDir(""), /stateDir is required/),
+      () => assert.rejects(() => ensureStateDir(null), /stateDir is required/),
+    ],
+    [
+      all,
+      () => pipe("acme-store-dir-", [makeTempDir(context)]),
+      joinIn("nested"),
+      joinIn("acme"),
+      (target) =>
+        pipe(target, [
+          ensureStateDir,
+          tap((resolved) => assert.equal(resolved, target)),
+          stat,
+          tap((info) => assert.equal(info.mode & 0o777, 0o700)),
+        ]),
+    ],
+  ),
+);
 
-  const base = mkdtempSync(join(tmpdir(), "acme-store-dir-"));
-  context.after(() => rmSync(base, { recursive: true, force: true }));
+test("writeAtomic writes content with requested mode and leaves no .tmp file", (context) =>
+  pipe("acme-store-atomic-", [
+    makeTempDir(context),
+    joinIn("secret.txt"),
+    tap((filePath) => pipe("atomic-value", [writeAtomic({ path: filePath, mode: 0o600 })])),
+    tap((filePath) =>
+      pipe(filePath, [
+        (p) => readFile(p, "utf8"),
+        (content) => assert.equal(content, "atomic-value"),
+      ]),
+    ),
+    tap((filePath) =>
+      pipe(filePath, [stat, (info) => assert.equal(info.mode & 0o777, 0o600)]),
+    ),
+    pipe([append(".tmp"), (tmpPath) => assert.rejects(() => readFile(tmpPath, "utf8"))]),
+  ]),
+);
 
-  const target = join(base, "nested", "acme");
-  const resolved = await ensureStateDir(target);
-  assert.equal(resolved, target);
-  assert.equal(statSync(target).mode & 0o777, 0o700);
-});
+test("loadOrCreateKey creates and reloads private keys for both KeyPair and bare KeyObject", (context) =>
+  pipe("acme-store-key-", [
+    makeTempDir(context),
+    all({
+      dir: identity,
+      counters: () => ({ pairCalls: 0 }),
+      pairPath: joinIn("account.key.pem"),
+      barePath: joinIn("bare.key.pem"),
+    }),
+    assign({
+      created: ({ pairPath, counters }) =>
+        pipe(pairPath, [
+          loadOrCreateKey(() => {
+            counters.pairCalls += 1;
+            return generateAccountKey();
+          }),
+        ]),
+    }),
+    tap(({ counters, pairPath }) =>
+      pipe(pairPath, [
+        tap(() => assert.equal(counters.pairCalls, 1)),
+        stat,
+        tap((info) => assert.equal(info.mode & 0o777, 0o600)),
+      ]),
+    ),
+    assign({
+      reloaded: ({ pairPath, counters }) =>
+        pipe(pairPath, [
+          loadOrCreateKey(() => {
+            counters.pairCalls += 1;
+            return generateAccountKey();
+          }),
+        ]),
+    }),
+    tap(({ counters, created, reloaded }) => {
+      assert.equal(counters.pairCalls, 1);
+      assert.equal(exportPrivatePem(reloaded), exportPrivatePem(created));
+    }),
+    assign({
+      bare: ({ barePath }) => pipe(barePath, [loadOrCreateKey(() => generateAccountKey().privateKey)]),
+    }),
+    tap(({ bare, barePath }) =>
+      pipe(barePath, [
+        (p) => readFile(p, "utf8"),
+        (diskPem) => assert.equal(exportPrivatePem(bare), diskPem),
+      ]),
+    ),
+  ]),
+);
 
-test("writeAtomic writes content with requested mode and leaves no .tmp file", async (context) => {
-  const dir = mkdtempSync(join(tmpdir(), "acme-store-atomic-"));
-  context.after(() => rmSync(dir, { recursive: true, force: true }));
+test("loadOrCreateAccount registers once, persists { url }, and reloads from disk", (context) =>
+  pipe("acme-store-acct-", [
+    makeTempDir(context),
+    all({
+      dir: identity,
+      counters: () => ({ calls: 0 }),
+      accountPath: joinIn("account.json"),
+      accountKey: generateAccountKey,
+    }),
+    assign({
+      mockClient: ({ counters }) => ({
+        createAccount: ({ contact, termsOfServiceAgreed }) =>
+          pipe(
+            { contact, termsOfServiceAgreed },
+            [
+              tap(() => {
+                counters.calls += 1;
+              }),
+              tap((args) => assert.deepEqual(args.contact, [])),
+              tap((args) => assert.equal(args.termsOfServiceAgreed, true)),
+              () => ({ url: "https://acme.example/acct/42", account: { status: "valid" } }),
+            ],
+          ),
+      }),
+    }),
+    assign({
+      created: ({ accountPath, mockClient, accountKey }) =>
+        pipe(accountPath, [loadOrCreateAccount({ client: mockClient, accountKey })]),
+    }),
+    tap(({ counters, created, accountPath }) =>
+      pipe(accountPath, [
+        tap(() => assert.equal(counters.calls, 1)),
+        tap(() => assert.equal(created.url, "https://acme.example/acct/42")),
+        stat,
+        tap((info) => assert.equal(info.mode & 0o777, 0o600)),
+      ]),
+    ),
+    assign({
+      reloaded: ({ accountPath, mockClient, accountKey }) =>
+        pipe(accountPath, [
+          loadOrCreateAccount({
+            client: mockClient,
+            accountKey,
+            contact: ["mailto:ops@store.example"],
+            termsOfServiceAgreed: true,
+          }),
+        ]),
+    }),
+    tap(({ counters, reloaded }) => {
+      assert.equal(counters.calls, 1);
+      assert.deepEqual(reloaded, { url: "https://acme.example/acct/42" });
+    }),
+  ]),
+);
 
-  const filePath = join(dir, "secret.txt");
-  await writeAtomic({ path: filePath, mode: 0o600 })("atomic-value");
-  assert.equal(await readFile(filePath, "utf8"), "atomic-value");
-  assert.equal(statSync(filePath).mode & 0o777, 0o600);
-  await assert.rejects(() => readFile(`${filePath}.tmp`, "utf8"));
-});
-
-test("loadOrCreateKey creates and reloads private keys for both KeyPair and bare KeyObject", async (context) => {
-  const dir = mkdtempSync(join(tmpdir(), "acme-store-key-"));
-  context.after(() => rmSync(dir, { recursive: true, force: true }));
-
-  const pairPath = join(dir, "account.key.pem");
-  let pairCalls = 0;
-  const created = await loadOrCreateKey(() => {
-    pairCalls += 1;
-    return generateAccountKey();
-  })(pairPath);
-  assert.equal(pairCalls, 1);
-  assert.equal(statSync(pairPath).mode & 0o777, 0o600);
-
-  const reloaded = await loadOrCreateKey(() => {
-    pairCalls += 1;
-    return generateAccountKey();
-  })(pairPath);
-  assert.equal(pairCalls, 1);
-  assert.equal(exportPrivatePem(reloaded), exportPrivatePem(created));
-
-  // Also works when generate returns a bare KeyObject
-  const barePath = join(dir, "bare.key.pem");
-  const bare = await loadOrCreateKey(() => generateAccountKey().privateKey)(barePath);
-  assert.equal(exportPrivatePem(bare), await readFile(barePath, "utf8"));
-});
-
-test("loadOrCreateAccount registers once, persists { url }, and reloads from disk", async (context) => {
-  const dir = mkdtempSync(join(tmpdir(), "acme-store-acct-"));
-  context.after(() => rmSync(dir, { recursive: true, force: true }));
-
-  const accountPath = join(dir, "account.json");
-  const accountKey = generateAccountKey();
-  let calls = 0;
-  const mockClient = {
-    createAccount: async ({ contact, termsOfServiceAgreed }) => {
-      calls += 1;
-      assert.deepEqual(contact, []);
-      assert.equal(termsOfServiceAgreed, true);
-      return { url: "https://acme.example/acct/42", account: { status: "valid" } };
-    },
-  };
-
-  const created = await loadOrCreateAccount({ client: mockClient, accountKey })(accountPath);
-  assert.equal(calls, 1);
-  assert.equal(created.url, "https://acme.example/acct/42");
-  assert.equal(statSync(accountPath).mode & 0o777, 0o600);
-
-  const reloaded = await loadOrCreateAccount({
-    client: mockClient,
-    accountKey,
-    contact: ["mailto:ops@store.example"],
-    termsOfServiceAgreed: true,
-  })(accountPath);
-  assert.equal(calls, 1);
-  assert.deepEqual(reloaded, { url: "https://acme.example/acct/42" });
-});
-
-test("readCert, isCertFresh, and loadOrRenewCertificate manage certificate lifecycle", async (context) => {
-  const dir = mkdtempSync(join(tmpdir(), "acme-store-cert-"));
-  context.after(() => rmSync(dir, { recursive: true, force: true }));
-
-  const certPath = join(dir, "fullchain.pem");
-  assert.equal(await readCert(certPath), "");
-  assert.equal(isCertFresh()(""), false);
-  assert.equal(isCertFresh()("not-a-cert"), false);
-
-  const freshPem = makeSelfSignedCertPem(90);
-  assert.equal(isCertFresh()(freshPem), true);
-  assert.equal(isCertFresh(30)(freshPem), true);
-  assert.equal(isCertFresh(120)(freshPem), false);
-
-  let renewCalls = 0;
-  const issued = await loadOrRenewCertificate()({
-    certPath,
-    renew: async () => {
-      renewCalls += 1;
-      return { certificate: freshPem };
-    },
-  });
-  assert.equal(renewCalls, 1);
-  assert.equal(issued, freshPem);
-  assert.equal(await readCert(certPath), freshPem);
-  assert.equal(statSync(certPath).mode & 0o777, 0o644);
-
-  // Subsequent load reuses fresh certificate without calling renew()
-  const reused = await loadOrRenewCertificate({ renewBeforeDays: 30 })({
-    certPath,
-    renew: async () => {
-      renewCalls += 1;
-      return { certificate: "should-not-run" };
-    },
-  });
-  assert.equal(renewCalls, 1);
-  assert.equal(reused, freshPem);
-});
+test("readCert, isCertFresh, and loadOrRenewCertificate manage certificate lifecycle", (context) =>
+  pipe("acme-store-cert-", [
+    makeTempDir(context),
+    all({
+      certPath: joinIn("fullchain.pem"),
+      freshPem: () => makeSelfSignedCertPem(90),
+      counters: () => ({ renewCalls: 0 }),
+    }),
+    tap(({ certPath, freshPem }) =>
+      pipe(certPath, [
+        readCert,
+        tap((pem) => assert.equal(pem, "")),
+        () => assert.equal(pipe("", [isCertFresh()]), false),
+        () => assert.equal(pipe("not-a-cert", [isCertFresh()]), false),
+        () => assert.equal(pipe(freshPem, [isCertFresh()]), true),
+        () => assert.equal(pipe(freshPem, [isCertFresh(30)]), true),
+        () => assert.equal(pipe(freshPem, [isCertFresh(120)]), false),
+      ]),
+    ),
+    assign({
+      issued: ({ certPath, freshPem, counters }) =>
+        pipe(
+          {
+            certPath,
+            renew: () =>
+              pipe(freshPem, [
+                tap(() => {
+                  counters.renewCalls += 1;
+                }),
+                (certificate) => ({ certificate }),
+              ]),
+          },
+          [loadOrRenewCertificate()],
+        ),
+    }),
+    tap(({ counters, issued, freshPem, certPath }) =>
+      pipe(certPath, [
+        tap(() => assert.equal(counters.renewCalls, 1)),
+        tap(() => assert.equal(issued, freshPem)),
+        readCert,
+        tap((onDisk) => assert.equal(onDisk, freshPem)),
+        () => stat(certPath),
+        tap((info) => assert.equal(info.mode & 0o777, 0o644)),
+      ]),
+    ),
+    assign({
+      reused: ({ certPath, counters }) =>
+        pipe(
+          {
+            certPath,
+            renew: () =>
+              pipe("should-not-run", [
+                tap(() => {
+                  counters.renewCalls += 1;
+                }),
+                (certificate) => ({ certificate }),
+              ]),
+          },
+          [loadOrRenewCertificate({ renewBeforeDays: 30 })],
+        ),
+    }),
+    tap(({ counters, reused, freshPem }) => {
+      assert.equal(counters.renewCalls, 1);
+      assert.equal(reused, freshPem);
+    }),
+  ]),
+);

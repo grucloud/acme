@@ -106,7 +106,7 @@ export const loadOrRenewCertificate = ({ renewBeforeDays = 30 } = {}) => ({ cert
         isCertFresh(renewBeforeDays),
         identity,
         pipe([
-          () => renew(),
+          renew,
           get("certificate"),
           tap(writeAtomic({ path: certPath, mode: 0o644 })),
         ]),

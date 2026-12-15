@@ -2,20 +2,23 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createPublicKey, verify } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { text } from "node:stream/consumers";
 import { test } from "node:test";
 import rubico from "rubico";
+import append from "rubico/x/append.js";
+import callProp from "rubico/x/callProp.js";
+import identity from "rubico/x/identity.js";
+import prepend from "rubico/x/prepend.js";
+import size from "rubico/x/size.js";
 import {
   manageCertificate,
   startChallengeHttpServer,
 } from "../index.js";
+import { closeHttpServer, joinIn, makeTempDir } from "./helpers.js";
 
-const { pipe } = rubico;
+const { and, assign, eq, get, gt, map, or, pipe, switchCase, tap, tryCatch } = rubico;
 
 const makeSelfSignedCertPem = (days, cn = "managed.example") =>
   execFileSync(
@@ -38,335 +41,505 @@ const makeSelfSignedCertPem = (days, cn = "managed.example") =>
     { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
   );
 
-async function startMockAcmeForManager(context, { certDays = 90, verifyChallengeHttp } = {}) {
-  let nonceSeq = 0;
-  const activeNonces = new Set();
-  const nextNonce = () => {
-    const nonce = `mgr-nonce-${++nonceSeq}`;
-    activeNonces.add(nonce);
-    return nonce;
-  };
-
-  let baseUrl = "";
-  let accountSeq = 0;
-  let orderSeq = 0;
-  let failNextOrder = false;
-  const accounts = new Map();
-  const orders = new Map();
-  const authzs = new Map();
-  const challenges = new Map();
-  const certificates = new Map();
-  const presentedTokens = [];
-
-  const sendJson = (res, status, body, extraHeaders = {}) => {
-    res.writeHead(status, {
-      "Content-Type": "application/json",
-      "Replay-Nonce": nextNonce(),
-      ...extraHeaders,
-    });
-    res.end(body === null ? "" : JSON.stringify(body));
-  };
-
-  const server = createServer(async (req, res) => {
-    try {
-      const url = `${baseUrl}${req.url}`;
-
-    if (req.method === "GET" && req.url === "/directory") {
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({
-        newNonce: `${baseUrl}/new-nonce`,
-        newAccount: `${baseUrl}/new-account`,
-        newOrder: `${baseUrl}/new-order`,
-        revokeCert: `${baseUrl}/revoke-cert`,
-      }));
-      return;
-    }
-
-    if (req.method === "HEAD" && req.url === "/new-nonce") {
-      res.writeHead(200, { "Replay-Nonce": nextNonce(), "Cache-Control": "no-store" });
-      res.end();
-      return;
-    }
-
-    const rawBody = await text(req);
-    const jws = JSON.parse(rawBody);
-    const header = JSON.parse(Buffer.from(jws.protected, "base64url").toString("utf8"));
-    assert.ok(activeNonces.delete(header.nonce));
-    const publicKey = header.kid
-      ? accounts.get(header.kid).publicKey
-      : createPublicKey({ key: header.jwk, format: "jwk" });
-    const hash = { ES384: "sha384", ES512: "sha512", RS256: "sha256" }[header.alg];
-    assert.equal(
-      verify(
-        hash,
-        Buffer.from(`${jws.protected}.${jws.payload}`),
-        { key: publicKey, dsaEncoding: header.alg.startsWith("ES") ? "ieee-p1363" : undefined },
-        Buffer.from(jws.signature, "base64url"),
-      ),
-      true,
-    );
-    const payload = jws.payload === "" ? "" : JSON.parse(Buffer.from(jws.payload, "base64url").toString("utf8"));
-
-    if (req.url === "/new-account") {
-      const accountUrl = `${baseUrl}/acct/${++accountSeq}`;
-      accounts.set(accountUrl, { publicKey, contact: payload.contact });
-      sendJson(res, 201, { status: "valid", contact: payload.contact }, { Location: accountUrl });
-      return;
-    }
-
-    if (req.url === "/new-order") {
-      if (failNextOrder) {
-        failNextOrder = false;
-        sendJson(res, 500, { detail: "Simulated renewal outage" });
-        return;
-      }
-      const id = ++orderSeq;
-      const orderUrl = `${baseUrl}/order/${id}`;
-      const authzUrls = payload.identifiers.map((identifier, idx) => {
-        const authzUrl = `${baseUrl}/authz/${id}-${idx}`;
-        const token = `mgr-tok-${id}-${idx}`;
-        const httpChallengeUrl = `${authzUrl}/http`;
-        const authz = {
-          status: "pending",
-          identifier,
-          challenges: [{ type: "http-01", url: httpChallengeUrl, status: "pending", token }],
-        };
-        authzs.set(authzUrl, { authz, orderUrl });
-        challenges.set(httpChallengeUrl, authzUrl);
-        return authzUrl;
-      });
-      const order = {
-        status: "pending",
-        identifiers: payload.identifiers,
-        authorizations: authzUrls,
-        finalize: `${orderUrl}/finalize`,
-      };
-      orders.set(orderUrl, { order, certUrl: `${baseUrl}/cert/${id}` });
-      sendJson(res, 201, order, { Location: orderUrl });
-      return;
-    }
-
-    if (authzs.has(url)) {
-      const entry = authzs.get(url);
-      if (entry.authz.status === "processing") {
-        const challenge = entry.authz.challenges[0];
-        if (verifyChallengeHttp) {
-          const served = await verifyChallengeHttp(challenge.token);
-          presentedTokens.push({ token: challenge.token, served });
-        }
-        entry.authz.status = "valid";
-        challenge.status = "valid";
-        orders.get(entry.orderUrl).order.status = "ready";
-      }
-      sendJson(res, 200, entry.authz, { "Retry-After": "0" });
-      return;
-    }
-
-    if (challenges.has(url)) {
-      const authzUrl = challenges.get(url);
-      const entry = authzs.get(authzUrl);
-      entry.authz.status = "processing";
-      entry.authz.challenges[0].status = "processing";
-      sendJson(res, 200, entry.authz.challenges[0]);
-      return;
-    }
-
-    if (url.endsWith("/finalize")) {
-      const orderUrl = url.slice(0, -"/finalize".length);
-      const entry = orders.get(orderUrl);
-      entry.order.status = "valid";
-      entry.order.certificate = entry.certUrl;
-      certificates.set(entry.certUrl, makeSelfSignedCertPem(certDays, entry.order.identifiers[0].value));
-      sendJson(res, 200, entry.order);
-      return;
-    }
-
-    if (orders.has(url)) {
-      sendJson(res, 200, orders.get(url).order, { "Retry-After": "0" });
-      return;
-    }
-
-    if (certificates.has(url)) {
-      res.writeHead(200, {
-        "Content-Type": "application/pem-certificate-chain",
-        "Replay-Nonce": nextNonce(),
-      });
-      res.end(certificates.get(url));
-      return;
-    }
-
-      sendJson(res, 404, { detail: "Not found" });
-    } catch (err) {
-      if (!res.headersSent) res.writeHead(500);
-      res.end(String(err));
-    }
-  });
-
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const { port } = server.address();
-  baseUrl = `http://127.0.0.1:${port}`;
-  context.after(() => new Promise((resolve) => {
-    server.closeAllConnections();
-    server.close(resolve);
-  }));
-
-  return {
-    directoryUrl: `${baseUrl}/directory`,
-    accounts,
-    presentedTokens,
-    setFailNextOrder: (value) => { failNextOrder = value; },
-  };
-}
-
-test("startChallengeHttpServer serves challenges, 404s unknown tokens, and redirects other paths", async (context) => {
-  assert.equal(typeof startChallengeHttpServer(), "function");
-  const challenges = new Map([["abc-token", "abc-token.thumbprint"]]);
-  const server = await pipe(challenges, [startChallengeHttpServer({ port: 0 })]);
-  context.after(() => new Promise((resolve) => {
-    server.closeAllConnections();
-    server.close(resolve);
-  }));
-  const { port } = server.address();
-
-  const hit = await globalThis.fetch(`http://127.0.0.1:${port}/.well-known/acme-challenge/abc-token`);
-  assert.equal(hit.status, 200);
-  assert.equal(await hit.text(), "abc-token.thumbprint");
-
-  const miss = await globalThis.fetch(`http://127.0.0.1:${port}/.well-known/acme-challenge/missing`);
-  assert.equal(miss.status, 404);
-  assert.equal(await miss.text(), "Not found");
-
-  const redir = await globalThis.fetch(`http://127.0.0.1:${port}/hello?x=1`, { redirect: "manual" });
-  assert.equal(redir.status, 301);
-  assert.equal(redir.headers.get("location"), `https://127.0.0.1:${port}/hello?x=1`);
-});
-
-test("manageCertificate validates domains, contact, and stateDir", async (context) => {
-  const stateDir = mkdtempSync(join(tmpdir(), "acme-mgr-val-"));
-  context.after(() => rmSync(stateDir, { recursive: true, force: true }));
-
-  await assert.rejects(
-    () => manageCertificate({ domains: [], contact: ["ops@a.example"], stateDir }),
-    /domains is required/,
-  );
-  await assert.rejects(
-    () => manageCertificate({ domains: ["a.example"], contact: [], stateDir }),
-    /contact is required/,
-  );
-  await assert.rejects(
-    () => manageCertificate({ domains: ["a.example"], contact: ["ops@a.example"], stateDir: "" }),
-    /stateDir is required/,
-  );
-});
-
-test("manageCertificate issues, serves HTTP-01 challenges, reuses, renews, and schedules renewal", async (context) => {
-  const stateDir = mkdtempSync(join(tmpdir(), "acme-mgr-life-"));
-  context.after(() => rmSync(stateDir, { recursive: true, force: true }));
-
-  // Reserve an ephemeral port by checking after httpServer binds
-  let challengePort = 0;
-  const acme = await startMockAcmeForManager(context, {
-    certDays: 90,
-    verifyChallengeHttp: async (token) => {
-      if (!challengePort) return "";
-      const res = await globalThis.fetch(`http://127.0.0.1:${challengePort}/.well-known/acme-challenge/${token}`);
-      assert.equal(res.status, 200);
-      return res.text();
-    },
-  });
-
-  // Start a standalone HTTP-01 responder via manageCertificate with ephemeral port 0
-  const managed = await manageCertificate({
-    domains: ["managed.example"],
-    contact: ["ops@managed.example", "mailto:sec@managed.example"],
-    stateDir,
-    directoryUrl: acme.directoryUrl,
-    pollIntervalMs: 1,
-    httpPort: 0,
-    renewBeforeDays: 30,
-    checkIntervalMs: 15,
-  });
-  context.after(() => managed.stop());
-  assert.ok(managed.httpServer);
-  challengePort = managed.httpServer.address().port;
-  assert.match(managed.key, /^-----BEGIN PRIVATE KEY-----/);
-  assert.match(managed.cert, /^-----BEGIN CERTIFICATE-----/);
-  assert.deepEqual([...acme.accounts.values()][0].contact, [
-    "mailto:ops@managed.example",
-    "mailto:sec@managed.example",
+const waitForErrors = ({ errors, remaining = 40 }) =>
+  pipe(errors, [
+    switchCase([
+      or([pipe([size, gt(identity, 0)]), () => remaining <= 0]),
+      identity,
+      () =>
+        pipe(new Promise((r) => setTimeout(r, 10)), [
+          () => waitForErrors({ errors, remaining: remaining - 1 }),
+        ]),
+    ]),
   ]);
 
-  // Existing cert has 90 days remaining (> 30): checkAndRenew skips renewal
-  assert.equal(await managed.checkAndRenew(), false);
+const HASH_BY_ALG = { ES384: "sha384", ES512: "sha512", RS256: "sha256" };
 
-  // Write a nearly-expiring cert (5 days left < 30): checkAndRenew renews and notifies callback
-  const stalePem = makeSelfSignedCertPem(5, "managed.example");
-  await writeFile(join(stateDir, "fullchain.pem"), stalePem, "utf8");
+const startMockAcmeForManager = (context, { certDays = 90, verifyChallengeHttp } = {}) => {
+  const state = {
+    nonceSeq: 0,
+    activeNonces: new Set(),
+    baseUrl: "",
+    accountSeq: 0,
+    orderSeq: 0,
+    failNextOrder: false,
+    accounts: new Map(),
+    orders: new Map(),
+    authzs: new Map(),
+    challenges: new Map(),
+    certificates: new Map(),
+    presentedTokens: [],
+  };
 
-  const renewedEvents = [];
-  const renewed = await managed.checkAndRenew((ctx) => renewedEvents.push(ctx));
-  assert.equal(renewed, true);
-  assert.equal(renewedEvents.length, 1);
-  assert.equal(renewedEvents[0].key, managed.key);
-  assert.match(renewedEvents[0].cert, /^-----BEGIN CERTIFICATE-----/);
+  const nextNonce = () =>
+    pipe((state.nonceSeq += 1), [String, prepend("mgr-nonce-"), tap((n) => state.activeNonces.add(n))]);
 
-  // startRenewal runs periodically and triggers default onError when renewal fails
-  await writeFile(join(stateDir, "fullchain.pem"), stalePem, "utf8");
-  acme.setFailNextOrder(true);
-  const errors = [];
-  const origConsoleError = console.error;
-  console.error = (...args) => errors.push(args.join(" "));
-  try {
-    managed.startRenewal(() => {});
-    for (let i = 0; i < 40 && errors.length === 0; i += 1) {
-      await new Promise((r) => setTimeout(r, 10));
-    }
-  } finally {
-    console.error = origConsoleError;
-    await managed.stop();
-  }
-  assert.ok(errors.some((msg) => msg.includes("ACME renewal failed:")));
+  const sendJson = (res) => ({ status, body, headers = {} }) =>
+    pipe(res, [
+      tap(callProp("writeHead", status, {
+        "Content-Type": "application/json",
+        "Replay-Nonce": nextNonce(),
+        ...headers,
+      })),
+      tap(callProp("end", pipe(body, [switchCase([eq(identity, null), () => "", JSON.stringify])]))),
+    ]);
 
-  // Verify custom onChallenge/onChallengeCleanup hooks skip starting httpServer
-  challengePort = 0;
-  const stateDir2 = mkdtempSync(join(tmpdir(), "acme-mgr-custom-"));
-  context.after(() => rmSync(stateDir2, { recursive: true, force: true }));
-  const customHookEvents = [];
-  const managedCustom = await manageCertificate({
-    domains: ["custom.example"],
-    contact: ["mailto:custom@custom.example"],
-    stateDir: stateDir2,
-    directoryUrl: acme.directoryUrl,
-    pollIntervalMs: 1,
-    onChallenge: (info) => customHookEvents.push(["present", info.token]),
-    onChallengeCleanup: (info) => customHookEvents.push(["cleanup", info.token]),
-    checkIntervalMs: 15,
-    onError: (err) => customHookEvents.push(["err", err.message]),
-  });
-  context.after(() => managedCustom.stop());
-  assert.equal(managedCustom.httpServer, null);
-  assert.equal(customHookEvents[0][0], "present");
-  assert.equal(customHookEvents[1][0], "cleanup");
-  await managedCustom.stop();
+  const verifySignedPost = (rawBody) =>
+    pipe(rawBody, [
+      JSON.parse,
+      (jws) => ({ jws, header: JSON.parse(Buffer.from(jws.protected, "base64url").toString("utf8")) }),
+      tap(({ header }) => assert.ok(state.activeNonces.delete(header.nonce))),
+      assign({
+        publicKey: ({ header }) =>
+          header.kid
+            ? state.accounts.get(header.kid).publicKey
+            : createPublicKey({ key: header.jwk, format: "jwk" }),
+      }),
+      tap(({ jws, header, publicKey }) =>
+        assert.equal(
+          verify(
+            HASH_BY_ALG[header.alg],
+            Buffer.from(`${jws.protected}.${jws.payload}`),
+            { key: publicKey, dsaEncoding: header.alg.startsWith("ES") ? "ieee-p1363" : undefined },
+            Buffer.from(jws.signature, "base64url"),
+          ),
+          true,
+        ),
+      ),
+      ({ jws, publicKey }) => ({
+        publicKey,
+        payload: pipe(jws.payload, [
+          switchCase([
+            eq(identity, ""),
+            identity,
+            pipe([(b64) => Buffer.from(b64, "base64url").toString("utf8"), JSON.parse]),
+          ]),
+        ]),
+      }),
+    ]);
 
-  // Re-test default HTTP-01 server with real HTTP fetch verification via pre-started challenge server + manageCertificate reload
-  const stateDir3 = mkdtempSync(join(tmpdir(), "acme-mgr-http01-"));
-  context.after(() => rmSync(stateDir3, { recursive: true, force: true }));
-  const managedDefaultPort0 = await manageCertificate({
-    domains: ["http01.example"],
-    contact: ["http01@http01.example"],
-    stateDir: stateDir3,
-    directoryUrl: acme.directoryUrl,
-    pollIntervalMs: 1,
-    httpPort: 0,
-  });
-  context.after(() => managedDefaultPort0.stop());
-  challengePort = managedDefaultPort0.httpServer.address().port;
-  acme.presentedTokens.length = 0;
-  await writeFile(join(stateDir3, "fullchain.pem"), stalePem, "utf8");
-  assert.equal(await managedDefaultPort0.checkAndRenew(), true);
-  assert.equal(acme.presentedTokens.length, 1);
-  assert.ok(acme.presentedTokens[0].served.startsWith(`${acme.presentedTokens[0].token}.`));
-  await managedDefaultPort0.stop();
-});
+  const handlePost = ({ req, res, url }) =>
+    pipe(req, [
+      text,
+      verifySignedPost,
+      switchCase([
+        eq(() => req.url, "/new-account"),
+        ({ publicKey, payload }) =>
+          pipe((state.accountSeq += 1), [
+            String,
+            prepend(`${state.baseUrl}/acct/`),
+            tap((accountUrl) => state.accounts.set(accountUrl, { publicKey, contact: payload.contact })),
+            (accountUrl) =>
+              sendJson(res)({
+                status: 201,
+                body: { status: "valid", contact: payload.contact },
+                headers: { Location: accountUrl },
+              }),
+          ]),
+        eq(() => req.url, "/new-order"),
+        switchCase([
+          () => state.failNextOrder,
+          () => {
+            state.failNextOrder = false;
+            return sendJson(res)({ status: 500, body: { detail: "Simulated renewal outage" } });
+          },
+          ({ payload }) =>
+            pipe((state.orderSeq += 1), [
+              (id) => ({ id, orderUrl: `${state.baseUrl}/order/${id}` }),
+              assign({
+                authzUrls: ({ id, orderUrl }) =>
+                  pipe(
+                    payload.identifiers,
+                    [
+                      map((identifier, idx) =>
+                        pipe(idx, [
+                          String,
+                          prepend(`${state.baseUrl}/authz/${id}-`),
+                          (authzUrl) => ({
+                            authzUrl,
+                            challenge: {
+                              type: "http-01",
+                              url: `${authzUrl}/http`,
+                              status: "pending",
+                              token: `mgr-tok-${id}-${idx}`,
+                            },
+                          }),
+                          assign({
+                            authz: ({ challenge }) => ({
+                              status: "pending",
+                              identifier,
+                              challenges: [challenge],
+                            }),
+                          }),
+                          tap(({ authzUrl, authz, challenge }) => {
+                            state.authzs.set(authzUrl, { authz, orderUrl });
+                            state.challenges.set(challenge.url, authzUrl);
+                          }),
+                          get("authzUrl"),
+                        ]),
+                      ),
+                    ],
+                  ),
+              }),
+              assign({
+                order: ({ orderUrl, authzUrls }) => ({
+                  status: "pending",
+                  identifiers: payload.identifiers,
+                  authorizations: authzUrls,
+                  finalize: `${orderUrl}/finalize`,
+                }),
+              }),
+              tap(({ id, orderUrl, order }) => state.orders.set(orderUrl, { order, certUrl: `${state.baseUrl}/cert/${id}` })),
+              ({ orderUrl, order }) => sendJson(res)({ status: 201, body: order, headers: { Location: orderUrl } }),
+            ]),
+        ]),
+        () => state.authzs.has(url),
+        () =>
+          pipe(url, [
+            (u) => state.authzs.get(u),
+            tap(
+              switchCase([
+                eq(get("authz.status"), "processing"),
+                (entry) =>
+                  pipe(entry.authz.challenges[0], [
+                    tap((challenge) =>
+                      switchCase([
+                        () => Boolean(verifyChallengeHttp),
+                        () =>
+                          pipe(challenge.token, [
+                            verifyChallengeHttp,
+                            (served) => state.presentedTokens.push({ token: challenge.token, served }),
+                          ]),
+                        identity,
+                      ])(),
+                    ),
+                    tap((challenge) => {
+                      entry.authz.status = "valid";
+                      challenge.status = "valid";
+                      state.orders.get(entry.orderUrl).order.status = "ready";
+                    }),
+                  ]),
+                identity,
+              ]),
+            ),
+            (entry) => sendJson(res)({ status: 200, body: entry.authz, headers: { "Retry-After": "0" } }),
+          ]),
+        () => state.challenges.has(url),
+        () =>
+          pipe(url, [
+            (u) => state.challenges.get(u),
+            (authzUrl) => state.authzs.get(authzUrl),
+            tap((entry) => {
+              entry.authz.status = "processing";
+              entry.authz.challenges[0].status = "processing";
+            }),
+            (entry) => sendJson(res)({ status: 200, body: entry.authz.challenges[0] }),
+          ]),
+        () => url.endsWith("/finalize"),
+        () =>
+          pipe(url, [
+            callProp("slice", 0, -"/finalize".length),
+            (orderUrl) => state.orders.get(orderUrl),
+            tap((entry) => {
+              entry.order.status = "valid";
+              entry.order.certificate = entry.certUrl;
+              state.certificates.set(entry.certUrl, makeSelfSignedCertPem(certDays, entry.order.identifiers[0].value));
+            }),
+            (entry) => sendJson(res)({ status: 200, body: entry.order }),
+          ]),
+        () => state.orders.has(url),
+        () => sendJson(res)({ status: 200, body: state.orders.get(url).order, headers: { "Retry-After": "0" } }),
+        () => state.certificates.has(url),
+        () =>
+          pipe(res, [
+            tap(callProp("writeHead", 200, {
+              "Content-Type": "application/pem-certificate-chain",
+              "Replay-Nonce": nextNonce(),
+            })),
+            tap(callProp("end", state.certificates.get(url))),
+          ]),
+        () => sendJson(res)({ status: 404, body: { detail: "Not found" } }),
+      ]),
+    ]);
+
+  return pipe(
+    createServer((req, res) =>
+      pipe(
+        { req, res, url: `${state.baseUrl}${req.url}` },
+        [
+          tryCatch(
+            switchCase([
+              and([eq(get("req.method"), "GET"), eq(get("req.url"), "/directory")]),
+              () =>
+                pipe(res, [
+                  tap(callProp("writeHead", 200, { "Content-Type": "application/json" })),
+                  tap(callProp("end", JSON.stringify({
+                    newNonce: `${state.baseUrl}/new-nonce`,
+                    newAccount: `${state.baseUrl}/new-account`,
+                    newOrder: `${state.baseUrl}/new-order`,
+                    revokeCert: `${state.baseUrl}/revoke-cert`,
+                  }))),
+                ]),
+              and([eq(get("req.method"), "HEAD"), eq(get("req.url"), "/new-nonce")]),
+              () =>
+                pipe(res, [
+                  tap(callProp("writeHead", 200, { "Replay-Nonce": nextNonce(), "Cache-Control": "no-store" })),
+                  tap(callProp("end", "")),
+                ]),
+              handlePost,
+            ]),
+            (err) =>
+              pipe(res, [
+                tap((r) => {
+                  switchCase([() => !r.headersSent, () => r.writeHead(500), identity])();
+                }),
+                tap(callProp("end", String(err))),
+              ]),
+          ),
+        ],
+      ),
+    ),
+    [
+      tap((server) => server.listen(0, "127.0.0.1")),
+      tap((server) => once(server, "listening")),
+      tap((server) => context.after(closeHttpServer(server))),
+      tap((server) => {
+        state.baseUrl = `http://127.0.0.1:${server.address().port}`;
+      }),
+      () => ({
+        directoryUrl: `${state.baseUrl}/directory`,
+        accounts: state.accounts,
+        presentedTokens: state.presentedTokens,
+        setFailNextOrder: (value) => {
+          state.failNextOrder = value;
+        },
+      }),
+    ],
+  );
+};
+
+test("startChallengeHttpServer serves challenges, 404s unknown tokens, and redirects other paths", (context) =>
+  pipe(
+    new Map([["abc-token", "abc-token.thumbprint"]]),
+    [
+      startChallengeHttpServer({ port: 0 }),
+      tap((server) => context.after(closeHttpServer(server))),
+      tap(() => assert.equal(typeof startChallengeHttpServer(), "function")),
+      (server) => ({ port: server.address().port }),
+      tap(({ port }) =>
+        pipe(
+          globalThis.fetch(`http://127.0.0.1:${port}/.well-known/acme-challenge/abc-token`),
+          [
+            tap((hit) => assert.equal(hit.status, 200)),
+            callProp("text"),
+            (body) => assert.equal(body, "abc-token.thumbprint"),
+          ],
+        ),
+      ),
+      tap(({ port }) =>
+        pipe(
+          globalThis.fetch(`http://127.0.0.1:${port}/.well-known/acme-challenge/missing`),
+          [
+            tap((miss) => assert.equal(miss.status, 404)),
+            callProp("text"),
+            (body) => assert.equal(body, "Not found"),
+          ],
+        ),
+      ),
+      ({ port }) =>
+        pipe(
+          globalThis.fetch(`http://127.0.0.1:${port}/hello?x=1`, { redirect: "manual" }),
+          [
+            tap((redir) => assert.equal(redir.status, 301)),
+            tap((redir) =>
+              assert.equal(redir.headers.get("location"), `https://127.0.0.1:${port}/hello?x=1`),
+            ),
+          ],
+        ),
+    ],
+  ),
+);
+
+test("manageCertificate validates domains, contact, and stateDir", (context) =>
+  pipe("acme-mgr-val-", [
+    makeTempDir(context),
+    (stateDir) =>
+      pipe(
+        [
+          [{ domains: [], contact: ["ops@a.example"], stateDir }, /domains is required/],
+          [{ domains: ["a.example"], contact: [], stateDir }, /contact is required/],
+          [{ domains: ["a.example"], contact: ["ops@a.example"], stateDir: "" }, /stateDir is required/],
+        ],
+        [map(([opts, pattern]) => assert.rejects(() => manageCertificate(opts), pattern))],
+      ),
+  ]),
+);
+
+test("manageCertificate issues, serves HTTP-01 challenges, reuses, renews, and schedules renewal", (context) =>
+  pipe(
+    {
+      runtime: { challengePort: 0 },
+      stalePem: makeSelfSignedCertPem(5, "managed.example"),
+      customHookEvents: [],
+    },
+    [
+      assign({
+        stateDir: () => pipe("acme-mgr-life-", [makeTempDir(context)]),
+        stateDir2: () => pipe("acme-mgr-custom-", [makeTempDir(context)]),
+        stateDir3: () => pipe("acme-mgr-http01-", [makeTempDir(context)]),
+        acme: ({ runtime }) =>
+          startMockAcmeForManager(context, {
+            certDays: 90,
+            verifyChallengeHttp: (token) =>
+              switchCase([
+                () => !runtime.challengePort,
+                () => "",
+                () =>
+                  pipe(token, [
+                    prepend(`http://127.0.0.1:${runtime.challengePort}/.well-known/acme-challenge/`),
+                    (targetUrl) => globalThis.fetch(targetUrl),
+                    tap((res) => assert.equal(res.status, 200)),
+                    callProp("text"),
+                  ]),
+              ])(),
+          }),
+      }),
+      assign({
+        managed: ({ stateDir, acme }) =>
+          pipe(
+            {
+              domains: ["managed.example"],
+              contact: ["ops@managed.example", "mailto:sec@managed.example"],
+              stateDir,
+              directoryUrl: acme.directoryUrl,
+              pollIntervalMs: 1,
+              httpPort: 0,
+              renewBeforeDays: 30,
+              checkIntervalMs: 15,
+            },
+            [manageCertificate, tap((m) => context.after(() => m.stop()))],
+          ),
+      }),
+      tap(({ runtime, managed, acme }) => {
+        assert.ok(managed.httpServer);
+        runtime.challengePort = managed.httpServer.address().port;
+        assert.match(managed.key, /^-----BEGIN PRIVATE KEY-----/);
+        assert.match(managed.cert, /^-----BEGIN CERTIFICATE-----/);
+        assert.deepEqual([...acme.accounts.values()][0].contact, [
+          "mailto:ops@managed.example",
+          "mailto:sec@managed.example",
+        ]);
+      }),
+      tap(({ managed }) =>
+        pipe(managed, [callProp("checkAndRenew"), (renewed) => assert.equal(renewed, false)]),
+      ),
+      tap(({ stateDir, stalePem }) =>
+        pipe(stateDir, [joinIn("fullchain.pem"), (p) => writeFile(p, stalePem, "utf8")]),
+      ),
+      tap(({ managed }) =>
+        pipe([], [
+          (renewedEvents) =>
+            pipe(
+              managed.checkAndRenew((ctx) => renewedEvents.push(ctx)),
+              [
+                tap((renewed) => assert.equal(renewed, true)),
+                tap(() => {
+                  assert.equal(renewedEvents.length, 1);
+                  assert.equal(renewedEvents[0].key, managed.key);
+                  assert.match(renewedEvents[0].cert, /^-----BEGIN CERTIFICATE-----/);
+                }),
+              ],
+            ),
+        ]),
+      ),
+      tap(({ stateDir, stalePem, acme, managed }) =>
+        pipe(
+          { errors: [], origConsoleError: console.error },
+          [
+            tap(() => pipe(stateDir, [joinIn("fullchain.pem"), (p) => writeFile(p, stalePem, "utf8")])),
+            tap(() => acme.setFailNextOrder(true)),
+            tap(({ errors }) => {
+              console.error = (...args) => errors.push(args.join(" "));
+            }),
+            tap(() => managed.startRenewal(() => {})),
+            ({ errors, origConsoleError }) =>
+              pipe(
+                { errors },
+                [
+                  tryCatch(
+                    waitForErrors,
+                    () => undefined,
+                  ),
+                  tap(() => {
+                    console.error = origConsoleError;
+                  }),
+                  () => managed.stop(),
+                  () => assert.ok(errors.some((msg) => msg.includes("ACME renewal failed:"))),
+                ],
+              ),
+          ],
+        ),
+      ),
+      tap(({ runtime }) => {
+        runtime.challengePort = 0;
+      }),
+      assign({
+        managedCustom: ({ stateDir2, acme, customHookEvents }) =>
+          pipe(
+            {
+              domains: ["custom.example"],
+              contact: ["mailto:custom@custom.example"],
+              stateDir: stateDir2,
+              directoryUrl: acme.directoryUrl,
+              pollIntervalMs: 1,
+              onChallenge: (info) => customHookEvents.push(["present", info.token]),
+              onChallengeCleanup: (info) => customHookEvents.push(["cleanup", info.token]),
+              checkIntervalMs: 15,
+              onError: (err) => customHookEvents.push(["err", err.message]),
+            },
+            [manageCertificate, tap((m) => context.after(() => m.stop()))],
+          ),
+      }),
+      tap(({ managedCustom, customHookEvents }) => {
+        assert.equal(managedCustom.httpServer, null);
+        assert.equal(customHookEvents[0][0], "present");
+        assert.equal(customHookEvents[1][0], "cleanup");
+        return managedCustom.stop();
+      }),
+      assign({
+        managedDefaultPort0: ({ stateDir3, acme }) =>
+          pipe(
+            {
+              domains: ["http01.example"],
+              contact: ["http01@http01.example"],
+              stateDir: stateDir3,
+              directoryUrl: acme.directoryUrl,
+              pollIntervalMs: 1,
+              httpPort: 0,
+            },
+            [manageCertificate, tap((m) => context.after(() => m.stop()))],
+          ),
+      }),
+      tap(({ runtime, managedDefaultPort0, acme }) => {
+        runtime.challengePort = managedDefaultPort0.httpServer.address().port;
+        acme.presentedTokens.length = 0;
+      }),
+      tap(({ stateDir3, stalePem }) =>
+        pipe(stateDir3, [joinIn("fullchain.pem"), (p) => writeFile(p, stalePem, "utf8")]),
+      ),
+      tap(({ managedDefaultPort0, acme }) =>
+        pipe(
+          managedDefaultPort0.checkAndRenew(),
+          [
+            tap((renewed) => assert.equal(renewed, true)),
+            tap(() => {
+              assert.equal(acme.presentedTokens.length, 1);
+              assert.ok(acme.presentedTokens[0].served.startsWith(`${acme.presentedTokens[0].token}.`));
+            }),
+            () => managedDefaultPort0.stop(),
+          ],
+        ),
+      ),
+    ],
+  ),
+);

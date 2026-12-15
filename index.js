@@ -34,3 +34,5 @@ export {
   readCert,
   writeAtomic,
 } from "./store.js";
+
+export { createAcmeServer } from "./acmeServer.js";

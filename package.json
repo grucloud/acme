@@ -6,7 +6,8 @@
   "author": "Frederic Heem",
   "type": "module",
   "exports": {
-    ".": "./index.js"
+    ".": "./index.js",
+    "./acmeServer": "./acmeServer.js"
   },
   "files": [
     "index.js",
@@ -15,6 +16,7 @@
     "http.js",
     "manager.js",
     "store.js",
+    "acmeServer.js",
     "README.md",
     "LICENSE"
   ],
@@ -44,7 +46,7 @@
   },
   "packageManager": "pnpm@12.25.1",
   "scripts": {
-    "check": "node --check index.js client.js crypto.js http.js manager.js store.js examples/*.js",
+    "check": "node --check index.js client.js crypto.js http.js manager.js store.js acmeServer.js examples/*.js test/*.js",
     "test": "node --test test/*.test.js",
     "test:integration": "node --test test/integration.test.js",
     "test:coverage": "node --test --experimental-test-coverage --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 --test-coverage-include='*.js' --test-coverage-exclude='test/**' --test-coverage-exclude='examples/**' test/*.test.js"
