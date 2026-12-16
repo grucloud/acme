@@ -234,7 +234,8 @@ export const signJws = ({ payload, url, nonce, accountKey, accountUrl }) =>
   );
 
 const csrAlgIdOf = (spec) =>
-  pipe(spec.csrOid, [
+  pipe(spec, [
+    get("csrOid"),
     derOid,
     switchCase([() => spec.withNull, (oid) => [oid, derNull], (oid) => [oid]]),
     derSequence,

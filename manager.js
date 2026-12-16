@@ -49,7 +49,8 @@ const closeHttpServer = switchCase([
 ]);
 
 const handleChallengeRequest = (challenges) => (req, res) =>
-  pipe(req.url, [
+  pipe(req, [
+    get("url"),
     switchCase([
       callProp("startsWith", CHALLENGE_PREFIX),
       pipe([

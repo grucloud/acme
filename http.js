@@ -228,7 +228,8 @@ const consumeCachedNonce = (target) => target.nonces.pop() ?? "";
 const clearCachedNonces = (state) => () => (state.nonces.length = 0);
 
 const pushNonce = (state) => (nonce) =>
-  pipe(state.nonces, [
+  pipe(state, [
+    get("nonces"),
     tap.if(gte(size, MAX_CACHED_NONCES), callProp("shift")),
     callProp("push", nonce),
   ]);
@@ -307,8 +308,9 @@ const runSignedPost = (cfg) => ({
       validateUrl({ allowedOrigin: cfg.effectiveOrigin, allowInsecureHttp: cfg.allowInsecureHttp }),
       (validUrl) =>
         pipe(
-          cfg.state,
+          cfg,
           [
+            get("state"),
             cfg.getNonce,
             (nonce) => signJws({ payload, url: validUrl, nonce, accountKey, accountUrl }),
             (jws) =>

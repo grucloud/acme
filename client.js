@@ -569,7 +569,7 @@ export const createAcmeClient = ({
         ]),
       }),
       tap(({ resolvedDirectory, allowedOrigin }) =>
-        pipe(resolvedDirectory.newNonce, [validateUrl({ allowedOrigin, allowInsecureHttp })])),
+        pipe(resolvedDirectory, [get("newNonce"), validateUrl({ allowedOrigin, allowInsecureHttp })])),
       ({ resolvedDirectory, allowedOrigin }) =>
         buildClient({
           fetch,

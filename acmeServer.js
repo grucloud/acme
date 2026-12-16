@@ -374,7 +374,8 @@ const verifyJwsKey = (state) =>
   ]);
 
 const verifyJwsSignature = ({ jws, header, publicKey }) =>
-  pipe(header.alg, [
+  pipe(header, [
+    get("alg"),
     (alg) => VERIFY_SPECS.get(alg),
     switchCase([
       callProp("matchesKey", publicKey),
@@ -551,7 +552,8 @@ const handleNewOrder = (state) =>
         (orderPath) => ({ orderPath, orderUrl: `${state.baseUrl}${orderPath}` }),
         assign({
           authorizations: ({ orderUrl }) =>
-            pipe(payload.identifiers, [
+            pipe(payload, [
+              get("identifiers"),
               map((identifier) => createAuthzForIdentifier(state)({ orderUrl, accountUrl: account.url, identifier })),
             ]),
         }),
@@ -629,7 +631,8 @@ const updateOrderAfterChallenge = (state) =>
         get("result.ok"),
         pipe([get("challengeEntry.challenge"), assign({ status: () => "valid" })]),
         ({ challengeEntry, result }) =>
-          pipe(challengeEntry.challenge, [
+          pipe(challengeEntry, [
+            get("challenge"),
             assign({
               status: () => "invalid",
               error: () => ({ type: `${ACME_ERR}unauthorized`, detail: result.detail }),
@@ -660,13 +663,16 @@ const updateOrderAfterChallenge = (state) =>
       state.authzs.set(challengeEntry.authzPath, updatedAuthzEntry),
     ),
     tap(({ challengeEntry, result }) =>
-      pipe(new URL(challengeEntry.orderUrl).pathname, [
+      pipe(challengeEntry, [
+        get("orderUrl"),
+        (u) => new URL(u).pathname,
         (orderPath) => ({
           orderPath,
           orderEntry: state.orders.get(orderPath),
         }),
         tap(({ orderPath, orderEntry }) =>
-          pipe(orderEntry.authzPaths, [
+          pipe(orderEntry, [
+            get("authzPaths"),
             every(pipe([(p) => state.authzs.get(p), eq(get("authz.status"), "valid")])),
             switchCase([
               Boolean,
