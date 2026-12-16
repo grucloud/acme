@@ -73,7 +73,7 @@ const readTlvLength = ({ buf, offset }) =>
   pipe(buf, [
     callProp("at", offset + 1),
     switchCase([
-      (lenByte) => (lenByte & 0x80) === 0,
+      eq((lenByte) => lenByte & 0x80, 0),
       (lenByte) => ({ length: lenByte, headerLen: 2 }),
       pipe([
         (lenByte) => lenByte & 0x7f,
@@ -237,23 +237,23 @@ const leafExtensionsForDomains = (domains) =>
   ]);
 
 const signCertificatePem = ({ issuer, subject, spkiDer, extensions, signingKey, validityDays }) =>
-  pipe(
-    der.derSequence([
-      DER_VERSION_V3,
-      randomSerialDer(),
-      DER_ECDSA_SHA384_ALG,
-      issuer,
-      validityDer(validityDays),
-      subject,
-      spkiDer,
-      extensions,
-    ]),
-    [
-      (tbs) => [tbs, DER_ECDSA_SHA384_ALG, der.derBitString(sign("sha384", tbs, signingKey))],
-      der.derSequence,
-      der.derToPem("CERTIFICATE"),
-    ],
-  );
+  pipe([
+    randomSerialDer,
+    (serial) =>
+      der.derSequence([
+        DER_VERSION_V3,
+        serial,
+        DER_ECDSA_SHA384_ALG,
+        issuer,
+        validityDer(validityDays),
+        subject,
+        spkiDer,
+        extensions,
+      ]),
+    (tbs) => [tbs, DER_ECDSA_SHA384_ALG, der.derBitString(sign("sha384", tbs, signingKey))],
+    der.derSequence,
+    der.derToPem("CERTIFICATE"),
+  ])();
 
 const createTestCa = () =>
   pipe(CA_COMMON_NAME, [
@@ -452,19 +452,17 @@ const requirePostAsGet = switchCase([
 ]);
 
 const createNewAccount = (state) => ({ payload, publicKey, thumbprint }) =>
-  pipe(
-    {
-      url: `${state.baseUrl}/acct/${(state.accountSeq += 1)}`,
-      status: "valid",
-      contact: pipe(payload, [get("contact", [])]),
-      publicKey,
-      thumbprint,
-    },
-    [
-      tap((acct) => state.accountsByThumbprint.set(thumbprint, acct)),
-      tap((acct) => state.accountsByUrl.set(acct.url, acct)),
-    ],
-  );
+  pipe(payload, [
+    all({
+      url: () => `${state.baseUrl}/acct/${(state.accountSeq += 1)}`,
+      status: () => "valid",
+      contact: get("contact", []),
+      publicKey: () => publicKey,
+      thumbprint: () => thumbprint,
+    }),
+    tap((acct) => state.accountsByThumbprint.set(thumbprint, acct)),
+    tap((acct) => state.accountsByUrl.set(acct.url, acct)),
+  ]);
 
 const accountResponse = (status) =>
   all({
@@ -495,40 +493,38 @@ const handleNewAccount = (state) =>
   ]);
 
 const createAuthzForIdentifier = (state) => ({ orderUrl, accountUrl, identifier }) =>
-  pipe(
-    {
-      authzPath: `/authz/${(state.authzSeq += 1)}`,
-      challengePath: `/challenge/${state.authzSeq}`,
-      token: randomBytes(24).toString("base64url"),
-    },
-    [
-      ({ authzPath, challengePath, token }) => ({
-        authzPath,
-        authzUrl: `${state.baseUrl}${authzPath}`,
-        challengePath,
-        challenge: {
-          type: "http-01",
-          url: `${state.baseUrl}${challengePath}`,
-          status: "pending",
-          token,
-        },
+  pipe(state, [
+    all({
+      authzPath: (s) => `/authz/${(s.authzSeq += 1)}`,
+      challengePath: (s) => `/challenge/${s.authzSeq}`,
+      token: () => randomBytes(24).toString("base64url"),
+    }),
+    ({ authzPath, challengePath, token }) => ({
+      authzPath,
+      authzUrl: `${state.baseUrl}${authzPath}`,
+      challengePath,
+      challenge: {
+        type: "http-01",
+        url: `${state.baseUrl}${challengePath}`,
+        status: "pending",
+        token,
+      },
+    }),
+    assign({
+      authz: ({ challenge }) => ({
+        status: "pending",
+        identifier,
+        challenges: [challenge],
       }),
-      assign({
-        authz: ({ challenge }) => ({
-          status: "pending",
-          identifier,
-          challenges: [challenge],
-        }),
-      }),
-      tap(({ authzPath, authz, challengePath, challenge }) =>
-        pipe(state, [
-          tap((s) => s.authzs.set(authzPath, { authz, orderUrl, accountUrl })),
-          tap((s) => s.challenges.set(challengePath, { challenge, authzPath, orderUrl, accountUrl })),
-        ]),
-      ),
-      get("authzUrl"),
-    ],
-  );
+    }),
+    tap(({ authzPath, authz, challengePath, challenge }) =>
+      pipe(state, [
+        tap((s) => s.authzs.set(authzPath, { authz, orderUrl, accountUrl })),
+        tap((s) => s.challenges.set(challengePath, { challenge, authzPath, orderUrl, accountUrl })),
+      ]),
+    ),
+    get("authzUrl"),
+  ]);
 
 const isValidIdentifier = and([
   isPlainObject,
@@ -550,38 +546,36 @@ const handleNewOrder = (state) =>
       failAcme(400, "unsupportedIdentifier", "Order identifiers must be non-empty DNS names."),
     ]),
     ({ payload, account }) =>
-      pipe(
-        `/order/${(state.orderSeq += 1)}`,
-        [
-          (orderPath) => ({ orderPath, orderUrl: `${state.baseUrl}${orderPath}` }),
-          assign({
-            authorizations: ({ orderUrl }) =>
-              pipe(payload.identifiers, [
-                map((identifier) => createAuthzForIdentifier(state)({ orderUrl, accountUrl: account.url, identifier })),
-              ]),
+      pipe(state, [
+        (s) => `/order/${(s.orderSeq += 1)}`,
+        (orderPath) => ({ orderPath, orderUrl: `${state.baseUrl}${orderPath}` }),
+        assign({
+          authorizations: ({ orderUrl }) =>
+            pipe(payload.identifiers, [
+              map((identifier) => createAuthzForIdentifier(state)({ orderUrl, accountUrl: account.url, identifier })),
+            ]),
+        }),
+        assign({
+          order: ({ orderPath, authorizations }) => ({
+            status: "pending",
+            identifiers: payload.identifiers,
+            authorizations,
+            finalize: `${state.baseUrl}${orderPath}${FINALIZE_SUFFIX}`,
           }),
-          assign({
-            order: ({ orderPath, authorizations }) => ({
-              status: "pending",
-              identifiers: payload.identifiers,
-              authorizations,
-              finalize: `${state.baseUrl}${orderPath}${FINALIZE_SUFFIX}`,
-            }),
+        }),
+        tap(({ orderPath, order, authorizations }) =>
+          state.orders.set(orderPath, {
+            order,
+            accountUrl: account.url,
+            authzPaths: pipe(authorizations, [map((u) => new URL(u).pathname)]),
           }),
-          tap(({ orderPath, order, authorizations }) =>
-            state.orders.set(orderPath, {
-              order,
-              accountUrl: account.url,
-              authzPaths: pipe(authorizations, [map((u) => new URL(u).pathname)]),
-            }),
-          ),
-          ({ orderUrl, order }) => ({
-            status: 201,
-            headers: { Location: orderUrl },
-            body: order,
-          }),
-        ],
-      ),
+        ),
+        ({ orderUrl, order }) => ({
+          status: 201,
+          headers: { Location: orderUrl },
+          body: order,
+        }),
+      ]),
   ]);
 
 const serializeChallenge = switchCase([
@@ -591,38 +585,35 @@ const serializeChallenge = switchCase([
 ]);
 
 const validateHttp01 = (state) => ({ challenge, identifier, account }) =>
-  pipe(
-    `${challenge.token}.${account.thumbprint}`,
-    [
-      (expected) => ({
-        expected,
-        url: `http://${formatHost(state.httpHost)}:${state.httpPort}/.well-known/acme-challenge/${challenge.token}`,
-      }),
-      tryCatch(
-        ({ url, expected }) =>
-          pipe(
-            url,
-            [
-              (targetUrl) => state.fetch(targetUrl, { headers: { Host: identifier.value } }),
+  pipe(challenge, [
+    all({
+      expected: pipe([get("token"), append(`.${account.thumbprint}`)]),
+      url: pipe([
+        get("token"),
+        prepend(`http://${formatHost(state.httpHost)}:${state.httpPort}/.well-known/acme-challenge/`),
+      ]),
+    }),
+    tryCatch(
+      ({ url, expected }) =>
+        pipe(url, [
+          (targetUrl) => state.fetch(targetUrl, { headers: { Host: identifier.value } }),
+          switchCase([
+            eq(get("status"), 200),
+            pipe([
+              callProp("text"),
+              callProp("trim"),
               switchCase([
-                eq(get("status"), 200),
-                pipe([
-                  callProp("text"),
-                  callProp("trim"),
-                  switchCase([
-                    eq(identity, expected),
-                    () => ({ ok: true }),
-                    (actual) => ({ ok: false, detail: `Wrong HTTP-01 response body (${actual.length} bytes).` }),
-                  ]),
-                ]),
-                (response) => ({ ok: false, detail: `HTTP-01 responder returned HTTP ${response.status}.` }),
+                eq(identity, expected),
+                () => ({ ok: true }),
+                (actual) => ({ ok: false, detail: `Wrong HTTP-01 response body (${actual.length} bytes).` }),
               ]),
-            ],
-          ),
-        (err) => ({ ok: false, detail: `HTTP-01 request failed: ${err.message}` }),
-      ),
-    ],
-  );
+            ]),
+            (response) => ({ ok: false, detail: `HTTP-01 responder returned HTTP ${response.status}.` }),
+          ]),
+        ]),
+      (err) => ({ ok: false, detail: `HTTP-01 request failed: ${err.message}` }),
+    ),
+  ]);
 
 const setOrderStatus = (state) => ({ orderPath, status }) =>
   pipe(orderPath, [
@@ -902,10 +893,9 @@ const handleRequest = (state) => (req, res) =>
   );
 
 const closeServer = (server) => () =>
-  new Promise((resolveClose) => {
-    server.closeAllConnections();
-    server.close(resolveClose);
-  });
+  new Promise((resolveClose) =>
+    pipe(server, [tap(callProp("closeAllConnections")), tap(callProp("close", resolveClose))]),
+  );
 
 // Starts a local in-process RFC 8555 (ACME v2) test server supporting HTTP-01 without Docker
 export const createAcmeServer = ({
@@ -937,7 +927,7 @@ export const createAcmeServer = ({
       certSeq: 0,
     },
     [
-      assign({ ca: createTestCa, server: () => createHttpServer() }),
+      assign({ ca: createTestCa, server: () => createHttpServer({}) }),
       tap(({ server }) => server.listen(port, host)),
       tap(({ server }) => once(server, "listening")),
       assign({

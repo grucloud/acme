@@ -42,13 +42,11 @@ const requireList = (name) =>
   );
 
 // Replace these hooks with your DNS provider API (Cloudflare, Route53, etc.)
-const createTxtRecord = ({ domain, dns01 }) => {
+const createTxtRecord = ({ domain, dns01 }) =>
   console.log(`Create TXT record: _acme-challenge.${domain} -> ${dns01}`);
-};
 
-const deleteTxtRecord = ({ domain }) => {
+const deleteTxtRecord = ({ domain }) =>
   console.log(`Delete TXT record: _acme-challenge.${domain}`);
-};
 
 const writeIssuedFiles = ({ outDir, domainKey, issued }) =>
   pipe(
@@ -113,8 +111,9 @@ export const issueDns01Cert = ({
   );
 
 pipe(
-  process.argv[1],
+  process.argv,
   [
+    get(1),
     tap.if(
       and([Boolean, pipe([resolve, eq(identity, fileURLToPath(import.meta.url))])]),
       () =>
@@ -127,10 +126,13 @@ pipe(
               directoryUrl: get("ACME_DIRECTORY_URL", LETS_ENCRYPT_STAGING),
               outDir: get("ACME_OUT_DIR", "./certs"),
             }),
-            tryCatch(issueDns01Cert, (error) => {
-              console.error(error.message);
-              process.exitCode = 1;
-            }),
+            tryCatch(
+              issueDns01Cert,
+              pipe([
+                tap((error) => console.error(error.message)),
+                () => (process.exitCode = 1),
+              ]),
+            ),
           ],
         ),
     ),

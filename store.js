@@ -2,6 +2,7 @@ import { createPrivateKey, X509Certificate } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import rubico from "rubico";
+import append from "rubico/x/append.js";
 import callProp from "rubico/x/callProp.js";
 import identity from "rubico/x/identity.js";
 import isEmpty from "rubico/x/isEmpty.js";
@@ -19,13 +20,11 @@ export const exportPrivatePem = callProp("export", { type: "pkcs8", format: "pem
 
 // Writes a file atomically via a temporary sibling file and rename
 export const writeAtomic = ({ path, mode }) => (content) =>
-  pipe(
-    `${path}.tmp`,
-    [
-      tap((tmpPath) => writeFile(tmpPath, content, { mode })),
-      (tmpPath) => rename(tmpPath, path),
-    ],
-  );
+  pipe(path, [
+    append(".tmp"),
+    tap((tmpPath) => writeFile(tmpPath, content, { mode })),
+    (tmpPath) => rename(tmpPath, path),
+  ]);
 
 // Validates and creates the persistent ACME state directory with 0o700 permissions
 export const ensureStateDir = pipe([
@@ -45,13 +44,11 @@ export const loadOrCreateKey = (generate) => (path) =>
       tryCatch(
         pipe([readUtf8, createPrivateKey]),
         () =>
-          pipe(
-            generate(),
-            [
-              (generated) => generated?.privateKey ?? generated,
-              tap(pipe([exportPrivatePem, writeAtomic({ path, mode: 0o600 })])),
-            ],
-          ),
+          pipe([
+            generate,
+            (generated) => generated?.privateKey ?? generated,
+            tap(pipe([exportPrivatePem, writeAtomic({ path, mode: 0o600 })])),
+          ])(),
       ),
     ],
   );

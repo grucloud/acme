@@ -18,7 +18,7 @@ import {
 } from "./crypto.js";
 import { createTransport, fetchDirectory, originOf, validateUrl } from "./http.js";
 
-const { and, assign, eq, get, gte, lte, map, or, pick, pipe, switchCase, tap, tryCatch } = rubico;
+const { all, and, assign, eq, get, gte, lte, map, not, or, pick, pipe, switchCase, tap, tryCatch } = rubico;
 
 export const LETS_ENCRYPT_PRODUCTION = "https://acme-v02.api.letsencrypt.org/directory";
 export const LETS_ENCRYPT_STAGING = "https://acme-staging-v02.api.letsencrypt.org/directory";
@@ -36,7 +36,7 @@ const reject = (error) => Promise.reject(error);
 
 const enrichChallenge = (accountKey) =>
   switchCase([
-    (challenge) => challenge?.token !== undefined,
+    not(eq(get("token"), undefined)),
     pipe([
       tap(pipe([get("token"), validateToken])),
       assign({
@@ -118,6 +118,51 @@ const resolveLocation = ({ baseUrl, allowedOrigin, allowInsecureHttp }) =>
     }),
   ]);
 
+const pollResourceWith = ({ signedPost, pollIntervalMs, maxRetryDelayMs }) => ({
+  request,
+  isDone = eq(identity, "valid"),
+  isTerminal,
+  onTerminal,
+  attemptsLeft,
+}) =>
+  pipe(
+    request,
+    [
+      signedPost,
+      switchCase([
+        pipe([get("body.status"), isDone]),
+        get("body"),
+        pipe([get("body.status"), isTerminal]),
+        pipe([get("body"), onTerminal, reject]),
+        lte(attemptsLeft, 1),
+        () => reject(new Error("ACME polling timed out.")),
+        pipe([
+          get("headers"),
+          retryDelayMs({ defaultMs: pollIntervalMs, maxMs: maxRetryDelayMs }),
+          delay,
+          () =>
+            pollResourceWith({ signedPost, pollIntervalMs, maxRetryDelayMs })({
+              request,
+              isDone,
+              isTerminal,
+              onTerminal,
+              attemptsLeft: attemptsLeft - 1,
+            }),
+        ]),
+      ]),
+    ],
+  );
+
+const challengeInfoOf = (authz) =>
+  pipe([
+    assign({
+      domain: () => authz.identifier?.value,
+      authz: () => authz,
+      challenge: identity,
+    }),
+    pick(["domain", "authz", "challenge", "token", "keyAuthorization", "dns01"]),
+  ]);
+
 // Builds an RFC 8555 ACME v2 client from a resolved directory (no classes)
 const buildClient = ({
   fetch = globalThis.fetch,
@@ -128,380 +173,367 @@ const buildClient = ({
   maxResponseBytes = 1048576,
   allowedOrigin,
   allowInsecureHttp = false,
-}) => (directory) => {
-  const { signedPost } = createTransport({
+}) => (directory) =>
+  pipe(
     directory,
-    fetch,
-    timeoutMs,
-    maxResponseBytes,
-    allowedOrigin,
-    allowInsecureHttp,
-  });
-
-  const createAccount = ({
-    accountKey,
-    contact = [],
-    termsOfServiceAgreed = true,
-    onlyReturnExisting = false,
-  }) =>
-    pipe(
-      {
-        url: directory.newAccount,
-        accountKey,
-        useJwk: true,
-        payload: {
-          contact,
-          termsOfServiceAgreed,
-          ...(onlyReturnExisting ? { onlyReturnExisting: true } : {}),
-        },
-      },
-      [
-        signedPost,
-        resolveLocation({
-          baseUrl: directory.newAccount,
+    [
+      (dir) =>
+        createTransport({
+          directory: dir,
+          fetch,
+          timeoutMs,
+          maxResponseBytes,
           allowedOrigin,
           allowInsecureHttp,
         }),
-        ({ resolvedUrl, body }) => ({ url: resolvedUrl, account: body }),
-      ],
-    );
-
-  const createOrder = ({ accountKey, accountUrl, domains, notBefore, notAfter }) =>
-    pipe(
-      Promise.resolve(domains),
-      [
-        normalizeDomains,
-        (normalized) => ({
-          url: directory.newOrder,
-          accountKey,
-          accountUrl,
-          payload: {
-            identifiers: pipe(normalized, [map((value) => ({ type: "dns", value }))]),
-            ...(notBefore ? { notBefore } : {}),
-            ...(notAfter ? { notAfter } : {}),
-          },
-        }),
-        signedPost,
-        resolveLocation({
-          baseUrl: directory.newOrder,
-          allowedOrigin,
-          allowInsecureHttp,
-        }),
-        ({ resolvedUrl, body }) => ({ url: resolvedUrl, order: body }),
-      ],
-    );
-
-  const getOrder = ({ accountKey, accountUrl, orderUrl }) =>
-    pipe(
-      { url: orderUrl, payload: "", accountKey, accountUrl },
-      [signedPost, get("body")],
-    );
-
-  const getAuthorization = ({ accountKey, accountUrl, authzUrl }) =>
-    pipe(
-      { url: authzUrl, payload: "", accountKey, accountUrl },
-      [signedPost, get("body"), enrichAuthorization(accountKey)],
-    );
-
-  const fetchAuthz = ({ accountKey, accountUrl }) => (authzUrl) =>
-    getAuthorization({ accountKey, accountUrl, authzUrl });
-
-  const getAuthorizations = ({ accountKey, accountUrl, order }) =>
-    pipe(
-      order,
-      [
-        get("authorizations", []),
-        map(fetchAuthz({ accountKey, accountUrl })),
-      ],
-    );
-
-  const triggerChallenge = ({ accountKey, accountUrl, challengeUrl }) =>
-    pipe(
-      { url: challengeUrl, payload: {}, accountKey, accountUrl },
-      [signedPost, get("body")],
-    );
-
-  const pollResource = ({
-    request,
-    isDone = eq(identity, "valid"),
-    isTerminal,
-    onTerminal,
-    attemptsLeft = maxPollAttempts,
-  }) =>
-    pipe(
-      request,
-      [
-        signedPost,
-        switchCase([
-          pipe([get("body.status"), isDone]),
-          get("body"),
-          pipe([get("body.status"), isTerminal]),
-          pipe([get("body"), onTerminal, reject]),
-          lte(attemptsLeft, 1),
-          () => reject(new Error("ACME polling timed out.")),
-          pipe([
-            get("headers"),
-            retryDelayMs({ defaultMs: pollIntervalMs, maxMs: maxRetryDelayMs }),
-            delay,
-            () =>
-              pollResource({
-                request,
-                isDone,
-                isTerminal,
-                onTerminal,
-                attemptsLeft: attemptsLeft - 1,
-              }),
-          ]),
-        ]),
-      ],
-    );
-
-  const pollAuthorization = ({ accountKey, accountUrl, authzUrl }) =>
-    pollResource({
-      request: { url: authzUrl, payload: "", accountKey, accountUrl },
-      isTerminal: isTerminalAuthzStatus,
-      onTerminal: authzFailureOf(authzUrl),
-    });
-
-  const finalizeOrder = ({ accountKey, accountUrl, finalizeUrl, csr }) =>
-    pipe(
-      { url: finalizeUrl, payload: { csr }, accountKey, accountUrl },
-      [signedPost, get("body")],
-    );
-
-  const pollOrderReady = ({ accountKey, accountUrl, orderUrl }) =>
-    pollResource({
-      request: { url: orderUrl, payload: "", accountKey, accountUrl },
-      isDone: isIn(["ready", "valid"]),
-      isTerminal: eq(identity, "invalid"),
-      onTerminal: orderFailureOf(orderUrl),
-    });
-
-  const pollOrder = ({ accountKey, accountUrl, orderUrl }) =>
-    pollResource({
-      request: { url: orderUrl, payload: "", accountKey, accountUrl },
-      isTerminal: eq(identity, "invalid"),
-      onTerminal: orderFailureOf(orderUrl),
-    });
-
-  const downloadCertificate = ({ accountKey, accountUrl, certificateUrl }) =>
-    pipe(
-      {
-        url: certificateUrl,
-        payload: "",
-        accountKey,
-        accountUrl,
-        accept: "application/pem-certificate-chain",
-      },
-      [
-        signedPost,
-        get("body"),
-        switchCase([
-          isPemCertificate,
-          identity,
-          () => reject(new Error("ACME server did not return a valid PEM certificate.")),
-        ]),
-      ],
-    );
-
-  const revokeCertificate = ({ accountKey, accountUrl, certificatePem, reason }) =>
-    pipe(
-      Promise.resolve({ certificatePem, reason }),
-      [
-        switchCase([
-          pipe([get("reason"), isValidRevocationReason]),
-          identity,
-          ({ reason: bad }) => reject(new Error(`Invalid RFC 5280 revocation reason: ${bad}`)),
-        ]),
-        assign({
-          certificate: pipe([get("certificatePem"), pemToLeafDerBase64Url]),
-        }),
-        ({ certificate }) => ({
-          url: directory.revokeCert,
-          accountKey,
-          accountUrl,
-          useJwk: !accountUrl,
-          payload: {
-            certificate,
-            ...(reason !== undefined ? { reason } : {}),
-          },
-        }),
-        signedPost,
-        pick(["status"]),
-      ],
-    );
-
-  const challengeInfoOf = (authz) =>
-    pipe([
       assign({
-        domain: () => authz.identifier?.value,
-        authz: () => authz,
-        challenge: identity,
-      }),
-      pick(["domain", "authz", "challenge", "token", "keyAuthorization", "dns01"]),
-    ]);
-
-  const runChallengeWithCleanup = ({ accountKey, accountUrl, authzUrl, onChallenge, onChallengeCleanup }) =>
-    (challengeInfo) =>
-      pipe(
-        challengeInfo,
-        [
-          tryCatch(
-            pipe([
-              tap((info) => onChallenge?.(info)),
-              (info) => triggerChallenge({ accountKey, accountUrl, challengeUrl: info.challenge.url }),
-              () => pollAuthorization({ accountKey, accountUrl, authzUrl }),
-              tap(() => onChallengeCleanup?.(challengeInfo)),
-            ]),
-            (error, info) =>
-              pipe(info, [
-                tryCatch((item) => Promise.resolve(onChallengeCleanup?.(item)), () => undefined),
-                () => reject(error),
+        createAccount: ({ signedPost }) => ({
+          accountKey,
+          contact = [],
+          termsOfServiceAgreed = true,
+          onlyReturnExisting = false,
+        }) =>
+          pipe(
+            { contact, termsOfServiceAgreed },
+            [
+              switchCase([
+                () => Boolean(onlyReturnExisting),
+                assign({ onlyReturnExisting: () => true }),
+                identity,
               ]),
+              (payload) => ({
+                url: directory.newAccount,
+                accountKey,
+                useJwk: true,
+                payload,
+              }),
+              signedPost,
+              resolveLocation({
+                baseUrl: directory.newAccount,
+                allowedOrigin,
+                allowInsecureHttp,
+              }),
+              ({ resolvedUrl, body }) => ({ url: resolvedUrl, account: body }),
+            ],
           ),
-        ],
-      );
-
-  const solveAuthorization = ({ accountKey, accountUrl, challengeType, onChallenge, onChallengeCleanup }) =>
-    switchCase([
-      eq(get("status"), "valid"),
-      identity,
-      pipe([get("status"), isTerminalAuthzStatus]),
-      (authz) => pipe(authz, [authzFailureOf(authz.url ?? authz._url), reject]),
-      (authz) =>
-        pipe(
-          authz,
-          [
-            get("challenges", []),
-            find(eq(get("type"), challengeType)),
-            switchCase([
-              Boolean,
-              pipe([
-                challengeInfoOf(authz),
-                runChallengeWithCleanup({
-                  accountKey,
-                  accountUrl,
-                  authzUrl: authz.url ?? authz._url,
-                  onChallenge,
-                  onChallengeCleanup,
-                }),
-              ]),
-              () =>
-                reject(
-                  new Error(`No ${challengeType} challenge offered for ${authz.identifier?.value}.`),
-                ),
-            ]),
-          ],
-        ),
-    ]);
-
-  const obtainCertificate = ({
-    accountKey,
-    accountUrl,
-    domains,
-    domainKey = generateDomainKey(),
-    challengeType = "http-01",
-    onChallenge,
-    onChallengeCleanup,
-  }) =>
-    pipe(
-      Promise.resolve(domains),
-      [
-        normalizeDomains,
-        (normalizedDomains) => ({ domains: normalizedDomains, domainKey }),
-        assign({
-          createdOrder: ({ domains: normalized }) =>
-            createOrder({ accountKey, accountUrl, domains: normalized }),
-        }),
-        assign({
-          authorizations: pipe([
-            get("createdOrder.order.authorizations", []),
-            map((authzUrl) =>
-              pipe(authzUrl, [
-                fetchAuthz({ accountKey, accountUrl }),
-                assign({ _url: () => authzUrl }),
-              ])),
-          ]),
-        }),
-        tap(pipe([
-          get("authorizations"),
-          map.series(
-            solveAuthorization({
-              accountKey,
-              accountUrl,
-              challengeType,
-              onChallenge,
-              onChallengeCleanup,
-            }),
-          ),
-        ])),
-        assign({
-          readyOrder: ({ createdOrder }) =>
-            pollOrderReady({ accountKey, accountUrl, orderUrl: createdOrder.url }),
-        }),
-        assign({ csr: createCsr }),
-        assign({
-          finalized: switchCase([
-            eq(get("readyOrder.status"), "valid"),
-            get("readyOrder"),
-            ({ createdOrder, readyOrder, csr }) =>
-              finalizeOrder({
+        createOrder: ({ signedPost }) => ({ accountKey, accountUrl, domains, notBefore, notAfter }) =>
+          pipe(
+            Promise.resolve(domains),
+            [
+              normalizeDomains,
+              map((value) => ({ type: "dns", value })),
+              (identifiers) => ({ identifiers }),
+              switchCase([() => Boolean(notBefore), assign({ notBefore: () => notBefore }), identity]),
+              switchCase([() => Boolean(notAfter), assign({ notAfter: () => notAfter }), identity]),
+              (payload) => ({
+                url: directory.newOrder,
                 accountKey,
                 accountUrl,
-                finalizeUrl: readyOrder.finalize ?? createdOrder.order.finalize,
-                csr: csr.base64url,
+                payload,
               }),
-          ]),
-        }),
-        assign({
-          validOrder: ({ createdOrder, finalized }) =>
-            pipe(finalized, [
-              switchCase([
-                eq(get("status"), "valid"),
-                identity,
-                () => pollOrder({ accountKey, accountUrl, orderUrl: createdOrder.url }),
-              ]),
-            ]),
-        }),
-        switchCase([
-          get("validOrder.certificate"),
-          identity,
-          () => reject(new Error("ACME order is valid but missing certificate URL.")),
-        ]),
-        assign({
-          certificate: ({ validOrder }) =>
-            downloadCertificate({
+              signedPost,
+              resolveLocation({
+                baseUrl: directory.newOrder,
+                allowedOrigin,
+                allowInsecureHttp,
+              }),
+              ({ resolvedUrl, body }) => ({ url: resolvedUrl, order: body }),
+            ],
+          ),
+        getOrder: ({ signedPost }) => ({ accountKey, accountUrl, orderUrl }) =>
+          pipe(
+            { url: orderUrl, payload: "", accountKey, accountUrl },
+            [signedPost, get("body")],
+          ),
+        getAuthorization: ({ signedPost }) => ({ accountKey, accountUrl, authzUrl }) =>
+          pipe(
+            { url: authzUrl, payload: "", accountKey, accountUrl },
+            [signedPost, get("body"), enrichAuthorization(accountKey)],
+          ),
+        triggerChallenge: ({ signedPost }) => ({ accountKey, accountUrl, challengeUrl }) =>
+          pipe(
+            { url: challengeUrl, payload: {}, accountKey, accountUrl },
+            [signedPost, get("body")],
+          ),
+        pollResource: ({ signedPost }) =>
+          pollResourceWith({ signedPost, pollIntervalMs, maxRetryDelayMs }),
+        finalizeOrder: ({ signedPost }) => ({ accountKey, accountUrl, finalizeUrl, csr }) =>
+          pipe(
+            { url: finalizeUrl, payload: { csr }, accountKey, accountUrl },
+            [signedPost, get("body")],
+          ),
+        downloadCertificate: ({ signedPost }) => ({ accountKey, accountUrl, certificateUrl }) =>
+          pipe(
+            {
+              url: certificateUrl,
+              payload: "",
               accountKey,
               accountUrl,
-              certificateUrl: validOrder.certificate,
-            }),
-        }),
-        ({ certificate, validOrder, csr }) => ({
-          certificate,
-          domainKey,
-          order: validOrder,
-          csr,
-        }),
-      ],
-    );
-
-  return {
-    directory,
-    getDirectory: () => directory,
-    createAccount,
-    createOrder,
-    getOrder,
-    getAuthorization,
-    getAuthorizations,
-    triggerChallenge,
-    pollAuthorization,
-    finalizeOrder,
-    pollOrder,
-    downloadCertificate,
-    revokeCertificate,
-    obtainCertificate,
-  };
-};
+              accept: "application/pem-certificate-chain",
+            },
+            [
+              signedPost,
+              get("body"),
+              switchCase([
+                isPemCertificate,
+                identity,
+                () => reject(new Error("ACME server did not return a valid PEM certificate.")),
+              ]),
+            ],
+          ),
+        revokeCertificate: ({ signedPost }) => ({ accountKey, accountUrl, certificatePem, reason }) =>
+          pipe(
+            Promise.resolve({ certificatePem, reason }),
+            [
+              switchCase([
+                pipe([get("reason"), isValidRevocationReason]),
+                identity,
+                ({ reason: bad }) => reject(new Error(`Invalid RFC 5280 revocation reason: ${bad}`)),
+              ]),
+              assign({
+                certificate: pipe([get("certificatePem"), pemToLeafDerBase64Url]),
+              }),
+              assign({
+                payload: pipe([
+                  pick(["certificate"]),
+                  switchCase([
+                    () => pipe(reason, [not(eq(identity, undefined))]),
+                    assign({ reason: () => reason }),
+                    identity,
+                  ]),
+                ]),
+              }),
+              ({ payload }) => ({
+                url: directory.revokeCert,
+                accountKey,
+                accountUrl,
+                useJwk: !accountUrl,
+                payload,
+              }),
+              signedPost,
+              pick(["status"]),
+            ],
+          ),
+      }),
+      assign({
+        fetchAuthz: ({ getAuthorization }) => ({ accountKey, accountUrl }) => (authzUrl) =>
+          getAuthorization({ accountKey, accountUrl, authzUrl }),
+        pollAuthorization: ({ pollResource }) => ({ accountKey, accountUrl, authzUrl }) =>
+          pollResource({
+            request: { url: authzUrl, payload: "", accountKey, accountUrl },
+            isTerminal: isTerminalAuthzStatus,
+            onTerminal: authzFailureOf(authzUrl),
+            attemptsLeft: maxPollAttempts,
+          }),
+        pollOrderReady: ({ pollResource }) => ({ accountKey, accountUrl, orderUrl }) =>
+          pollResource({
+            request: { url: orderUrl, payload: "", accountKey, accountUrl },
+            isDone: isIn(["ready", "valid"]),
+            isTerminal: eq(identity, "invalid"),
+            onTerminal: orderFailureOf(orderUrl),
+            attemptsLeft: maxPollAttempts,
+          }),
+        pollOrder: ({ pollResource }) => ({ accountKey, accountUrl, orderUrl }) =>
+          pollResource({
+            request: { url: orderUrl, payload: "", accountKey, accountUrl },
+            isTerminal: eq(identity, "invalid"),
+            onTerminal: orderFailureOf(orderUrl),
+            attemptsLeft: maxPollAttempts,
+          }),
+      }),
+      assign({
+        getAuthorizations: ({ fetchAuthz }) => ({ accountKey, accountUrl, order }) =>
+          pipe(
+            order,
+            [
+              get("authorizations", []),
+              map(fetchAuthz({ accountKey, accountUrl })),
+            ],
+          ),
+        runChallengeWithCleanup: ({ triggerChallenge, pollAuthorization }) => ({
+          accountKey,
+          accountUrl,
+          authzUrl,
+          onChallenge,
+          onChallengeCleanup,
+        }) => (challengeInfo) =>
+          pipe(
+            challengeInfo,
+            [
+              tryCatch(
+                pipe([
+                  tap((info) => onChallenge?.(info)),
+                  (info) => triggerChallenge({ accountKey, accountUrl, challengeUrl: info.challenge.url }),
+                  () => pollAuthorization({ accountKey, accountUrl, authzUrl }),
+                  tap(() => onChallengeCleanup?.(challengeInfo)),
+                ]),
+                (error, info) =>
+                  pipe(info, [
+                    tryCatch((item) => Promise.resolve(onChallengeCleanup?.(item)), () => undefined),
+                    () => reject(error),
+                  ]),
+              ),
+            ],
+          ),
+      }),
+      assign({
+        solveAuthorization: ({ runChallengeWithCleanup }) => ({
+          accountKey,
+          accountUrl,
+          challengeType,
+          onChallenge,
+          onChallengeCleanup,
+        }) =>
+          switchCase([
+            eq(get("status"), "valid"),
+            identity,
+            pipe([get("status"), isTerminalAuthzStatus]),
+            (authz) => pipe(authz, [authzFailureOf(authz.url ?? authz._url), reject]),
+            (authz) =>
+              pipe(
+                authz,
+                [
+                  get("challenges", []),
+                  find(eq(get("type"), challengeType)),
+                  switchCase([
+                    Boolean,
+                    pipe([
+                      challengeInfoOf(authz),
+                      runChallengeWithCleanup({
+                        accountKey,
+                        accountUrl,
+                        authzUrl: authz.url ?? authz._url,
+                        onChallenge,
+                        onChallengeCleanup,
+                      }),
+                    ]),
+                    () =>
+                      reject(
+                        new Error(`No ${challengeType} challenge offered for ${authz.identifier?.value}.`),
+                      ),
+                  ]),
+                ],
+              ),
+          ]),
+      }),
+      assign({
+        obtainCertificate: ({
+          createOrder,
+          getAuthorizations,
+          fetchAuthz,
+          solveAuthorization,
+          pollOrderReady,
+          finalizeOrder,
+          pollOrder,
+          downloadCertificate,
+        }) => ({
+          accountKey,
+          accountUrl,
+          domains,
+          domainKey = generateDomainKey(),
+          challengeType = "http-01",
+          onChallenge,
+          onChallengeCleanup,
+        }) =>
+          pipe(
+            Promise.resolve(domains),
+            [
+              normalizeDomains,
+              (normalizedDomains) => ({ domains: normalizedDomains, domainKey }),
+              assign({
+                createdOrder: ({ domains: normalized }) =>
+                  createOrder({ accountKey, accountUrl, domains: normalized }),
+              }),
+              assign({
+                authorizations: pipe([
+                  get("createdOrder.order.authorizations", []),
+                  map((authzUrl) =>
+                    pipe(authzUrl, [
+                      fetchAuthz({ accountKey, accountUrl }),
+                      assign({ _url: () => authzUrl }),
+                    ])),
+                ]),
+              }),
+              tap(pipe([
+                get("authorizations"),
+                map.series(
+                  solveAuthorization({
+                    accountKey,
+                    accountUrl,
+                    challengeType,
+                    onChallenge,
+                    onChallengeCleanup,
+                  }),
+                ),
+              ])),
+              assign({
+                readyOrder: ({ createdOrder }) =>
+                  pollOrderReady({ accountKey, accountUrl, orderUrl: createdOrder.url }),
+              }),
+              assign({ csr: createCsr }),
+              assign({
+                finalized: switchCase([
+                  eq(get("readyOrder.status"), "valid"),
+                  get("readyOrder"),
+                  ({ createdOrder, readyOrder, csr }) =>
+                    finalizeOrder({
+                      accountKey,
+                      accountUrl,
+                      finalizeUrl: readyOrder.finalize ?? createdOrder.order.finalize,
+                      csr: csr.base64url,
+                    }),
+                ]),
+              }),
+              assign({
+                validOrder: ({ createdOrder, finalized }) =>
+                  pipe(finalized, [
+                    switchCase([
+                      eq(get("status"), "valid"),
+                      identity,
+                      () => pollOrder({ accountKey, accountUrl, orderUrl: createdOrder.url }),
+                    ]),
+                  ]),
+              }),
+              switchCase([
+                get("validOrder.certificate"),
+                identity,
+                () => reject(new Error("ACME order is valid but missing certificate URL.")),
+              ]),
+              assign({
+                certificate: ({ validOrder }) =>
+                  downloadCertificate({
+                    accountKey,
+                    accountUrl,
+                    certificateUrl: validOrder.certificate,
+                  }),
+              }),
+              ({ certificate, validOrder, csr }) => ({
+                certificate,
+                domainKey,
+                order: validOrder,
+                csr,
+              }),
+            ],
+          ),
+      }),
+      all({
+        directory: () => directory,
+        getDirectory: () => () => directory,
+        createAccount: get("createAccount"),
+        createOrder: get("createOrder"),
+        getOrder: get("getOrder"),
+        getAuthorization: get("getAuthorization"),
+        getAuthorizations: get("getAuthorizations"),
+        triggerChallenge: get("triggerChallenge"),
+        pollAuthorization: get("pollAuthorization"),
+        finalizeOrder: get("finalizeOrder"),
+        pollOrder: get("pollOrder"),
+        downloadCertificate: get("downloadCertificate"),
+        revokeCertificate: get("revokeCertificate"),
+        obtainCertificate: get("obtainCertificate"),
+      }),
+    ],
+  );
 
 // Fetches the ACME directory upfront (unless supplied) and builds an RFC 8555 client
 export const createAcmeClient = ({
@@ -528,9 +560,13 @@ export const createAcmeClient = ({
         identity,
         () => reject(new Error("Invalid ACME directory: missing valid newNonce URL.")),
       ]),
-      (resolvedDirectory) => ({
-        resolvedDirectory,
-        allowedOrigin: directory ? originOf(resolvedDirectory.newNonce) : originOf(directoryUrl),
+      all({
+        resolvedDirectory: identity,
+        allowedOrigin: switchCase([
+          () => Boolean(directory),
+          pipe([get("newNonce"), originOf]),
+          () => originOf(directoryUrl),
+        ]),
       }),
       tap(({ resolvedDirectory, allowedOrigin }) =>
         pipe(resolvedDirectory.newNonce, [validateUrl({ allowedOrigin, allowInsecureHttp })])),

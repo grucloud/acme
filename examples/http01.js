@@ -121,8 +121,9 @@ export const issueWebrootCert = ({
   );
 
 pipe(
-  process.argv[1],
+  process.argv,
   [
+    get(1),
     tap.if(
       and([Boolean, pipe([resolve, eq(identity, fileURLToPath(import.meta.url))])]),
       () =>
@@ -136,10 +137,13 @@ pipe(
               webroot: get("ACME_WEBROOT", "./webroot"),
               outDir: get("ACME_OUT_DIR", "./certs"),
             }),
-            tryCatch(issueWebrootCert, (error) => {
-              console.error(error.message);
-              process.exitCode = 1;
-            }),
+            tryCatch(
+              issueWebrootCert,
+              pipe([
+                tap((error) => console.error(error.message)),
+                () => (process.exitCode = 1),
+              ]),
+            ),
           ],
         ),
     ),

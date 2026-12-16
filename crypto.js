@@ -13,7 +13,7 @@ import prepend from "rubico/x/prepend.js";
 import size from "rubico/x/size.js";
 import uniq from "rubico/x/uniq.js";
 
-const { all, and, assign, eq, every, get, gt, gte, lt, lte, map, not, or, pipe, switchCase, tap } = rubico;
+const { all, and, assign, eq, every, get, gt, gte, lt, lte, map, not, or, pick, pipe, switchCase, tap } = rubico;
 
 const TOKEN_RE = /^[A-Za-z0-9_-]+$/;
 const DNS_LABEL_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
@@ -77,9 +77,9 @@ export const publicJwkOf = pipe([
   callProp("export", { format: "jwk" }),
   switchCase([
     eq(get("kty"), "EC"),
-    ({ crv, kty, x, y }) => ({ crv, kty, x, y }),
+    pick(["crv", "kty", "x", "y"]),
     eq(get("kty"), "RSA"),
-    ({ e, kty, n }) => ({ e, kty, n }),
+    pick(["e", "kty", "n"]),
     ({ kty }) => assert(false, new Error(`Unsupported JWK key type: ${kty}`)),
   ]),
 ]);
@@ -169,8 +169,14 @@ const keySpecOf = pipe([
   ]),
 ]);
 
-const jwsSignBytes = ({ key, spec, data }) =>
-  sign(spec.hash, data, spec.isEc ? { key, dsaEncoding: "ieee-p1363" } : key);
+const jwsSignKey = switchCase([
+  get("spec.isEc"),
+  ({ key }) => ({ key, dsaEncoding: "ieee-p1363" }),
+  get("key"),
+]);
+
+const jwsSignBytes = (ctx) =>
+  pipe(ctx, [jwsSignKey, (signKey) => sign(ctx.spec.hash, ctx.data, signKey)]);
 
 const validateJwsUrl = assertCond(and([isString, not(isEmpty)]), "Invalid JWS url.");
 const validateJwsPayload = assertCond(
@@ -230,7 +236,7 @@ export const signJws = ({ payload, url, nonce, accountKey, accountUrl }) =>
 const csrAlgIdOf = (spec) =>
   pipe(spec.csrOid, [
     derOid,
-    (oid) => (spec.withNull ? [oid, derNull] : [oid]),
+    switchCase([() => spec.withNull, (oid) => [oid, derNull], (oid) => [oid]]),
     derSequence,
   ]);
 
@@ -357,11 +363,12 @@ export const createCsr = ({ domains, domainKey }) =>
       }),
       assign({
         der: ({ infoDer, key, spec }) =>
-          pipe(sign(spec.hash, infoDer, key), [
+          pipe([
+            () => sign(spec.hash, infoDer, key),
             derBitString,
             (sig) => [infoDer, csrAlgIdOf(spec), sig],
             derSequence,
-          ]),
+          ])(),
       }),
       all({
         der: get("der"),
@@ -371,7 +378,12 @@ export const createCsr = ({ domains, domainKey }) =>
     ],
   );
 
-const isCanonicalBase64 = (base64) => Buffer.from(base64, "base64").toString("base64") === base64;
+const isCanonicalBase64 = (base64) =>
+  pipe(base64, [
+    (b) => Buffer.from(b, "base64"),
+    callProp("toString", "base64"),
+    eq(identity, base64),
+  ]);
 
 // Extracts the leaf certificate from a PEM chain and encodes its DER as base64url
 export const pemToLeafDerBase64Url = pipe([

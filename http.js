@@ -61,7 +61,7 @@ export const validateUrl = ({ allowedOrigin, allowInsecureHttp = false } = {}) =
             or([() => allowInsecureHttp, pipe([get("hostname"), isLoopbackHost])]),
           ]),
         ]),
-        or([() => !allowedOrigin, eq(get("origin"), allowedOrigin)]),
+        or([not(() => allowedOrigin), eq(get("origin"), allowedOrigin)]),
       ]),
       get("href"),
       pipe([urlErrorOf({ allowedOrigin }), reject]),
@@ -76,45 +76,41 @@ const cancelReader = tryCatch(
 );
 
 const readChunks = ({ reader, maxBytes, chunks = [], total = 0 }) =>
-  pipe(
-    reader.read(),
-    [
-      switchCase([
-        get("done"),
-        () => Buffer.concat(chunks).toString("utf8"),
-        ({ value }) =>
-          pipe(Buffer.from(value), [
-            (buf) => ({ buf, nextTotal: total + buf.length }),
-            switchCase([
-              pipe([get("nextTotal"), gt(identity, maxBytes)]),
-              () =>
-                pipe(reader, [
-                  cancelReader,
-                  () => reject(new Error(`ACME response body exceeds maximum size of ${maxBytes} bytes.`)),
-                ]),
-              ({ buf, nextTotal }) =>
-                readChunks({ reader, maxBytes, chunks: [...chunks, buf], total: nextTotal }),
-            ]),
+  pipe(reader, [
+    callProp("read"),
+    switchCase([
+      get("done"),
+      () => Buffer.concat(chunks).toString("utf8"),
+      pipe([
+        get("value"),
+        Buffer.from,
+        (buf) => ({ buf, nextTotal: total + buf.length }),
+          switchCase([
+            pipe([get("nextTotal"), gt(identity, maxBytes)]),
+            () =>
+              pipe(reader, [
+                cancelReader,
+                () => reject(new Error(`ACME response body exceeds maximum size of ${maxBytes} bytes.`)),
+              ]),
+            ({ buf, nextTotal }) =>
+              readChunks({ reader, maxBytes, chunks: [...chunks, buf], total: nextTotal }),
           ]),
       ]),
-    ],
-  );
+    ]),
+  ]);
 
-const readStreamLimit = (maxBytes) => (stream) =>
-  pipe(
-    stream.getReader(),
-    [
-      (reader) =>
-        tryCatch(
-          () => readChunks({ reader, maxBytes }),
-          (error) =>
-            pipe(reader, [
-              cancelReader,
-              () => reject(error),
-            ]),
-        )(reader),
-    ],
-  );
+const readStreamLimit = (maxBytes) =>
+  pipe([
+    callProp("getReader"),
+    tryCatch(
+      (reader) => readChunks({ reader, maxBytes }),
+      (error, reader) =>
+        pipe(reader, [
+          cancelReader,
+          () => reject(error),
+        ]),
+    ),
+  ]);
 
 const readBodyText = (maxBytes = DEFAULT_MAX_RESPONSE_BYTES) =>
   switchCase([
@@ -220,6 +216,139 @@ export const fetchDirectory = ({
     ],
   );
 
+const requireOrigin = (effectiveOrigin) =>
+  switchCase([
+    () => Boolean(effectiveOrigin),
+    identity,
+    () => reject(new Error("Invalid ACME directory: missing valid newNonce origin.")),
+  ]);
+
+const consumeCachedNonce = (target) => target.nonces.pop() ?? "";
+
+const clearCachedNonces = (state) => () => (state.nonces.length = 0);
+
+const pushNonce = (state) => (nonce) =>
+  pipe(state.nonces, [
+    tap.if(gte(size, MAX_CACHED_NONCES), callProp("shift")),
+    callProp("push", nonce),
+  ]);
+
+const saveNonce = (state) =>
+  switchCase([
+    pipe([get("replay-nonce", ""), isEmpty]),
+    identity,
+    pipe([get("replay-nonce"), isBase64UrlToken]),
+    tap(pipe([get("replay-nonce"), pushNonce(state)])),
+    () => reject(new Error("ACME server returned a malformed Replay-Nonce header.")),
+  ]);
+
+const makeFetchFreshNonce = ({ directory, fetch, timeoutMs, effectiveOrigin, allowInsecureHttp }) => () =>
+  pipe(
+    directory,
+    [
+      requireOrigin(effectiveOrigin),
+      get("newNonce"),
+      fetchHead({ fetch, timeoutMs, allowedOrigin: effectiveOrigin, allowInsecureHttp }),
+      switchCase([
+        get("ok"),
+        pipe([
+          headersOf,
+          get("replay-nonce", ""),
+          switchCase([
+            isBase64UrlToken,
+            identity,
+            () => reject(new Error("ACME server returned a missing or malformed Replay-Nonce header.")),
+          ]),
+        ]),
+        (response) => reject(new Error(`Failed to fetch ACME nonce (${response.status})`)),
+      ]),
+    ],
+  );
+
+const makeGetNonce = (cfg) =>
+  pipe([
+    requireOrigin(cfg.effectiveOrigin),
+    consumeCachedNonce,
+    switchCase([
+      not(isEmpty),
+      identity,
+      makeFetchFreshNonce(cfg),
+    ]),
+  ]);
+
+const runSignedPost = (cfg) => ({
+  url,
+  payload,
+  accountKey,
+  accountUrl,
+  useJwk = false,
+  accept = "application/json",
+  retries = 3,
+}) =>
+  pipe(
+    url,
+    [
+      requireOrigin(cfg.effectiveOrigin),
+      switchCase([
+        or([() => useJwk, () => Boolean(accountUrl)]),
+        identity,
+        () => reject(new Error("accountUrl is required for authenticated ACME requests.")),
+      ]),
+      tap(
+        switchCase([
+          () => Boolean(accountUrl),
+          () =>
+            pipe(accountUrl, [
+              validateUrl({ allowedOrigin: cfg.effectiveOrigin, allowInsecureHttp: cfg.allowInsecureHttp }),
+            ]),
+          identity,
+        ]),
+      ),
+      validateUrl({ allowedOrigin: cfg.effectiveOrigin, allowInsecureHttp: cfg.allowInsecureHttp }),
+      (validUrl) =>
+        pipe(
+          cfg.state,
+          [
+            cfg.getNonce,
+            (nonce) => signJws({ payload, url: validUrl, nonce, accountKey, accountUrl }),
+            (jws) =>
+              cfg.fetch(validUrl, {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/jose+json",
+                  Accept: accept,
+                },
+                body: JSON.stringify(jws),
+                redirect: "error",
+                signal: AbortSignal.timeout(cfg.timeoutMs),
+              }),
+            readResponse(cfg.maxResponseBytes),
+            tap.if(eq(get("body.type"), BAD_NONCE_TYPE), clearCachedNonces(cfg.state)),
+            tap(pipe([get("headers"), saveNonce(cfg.state)])),
+            switchCase([
+              get("ok"),
+              pick(["status", "headers", "body"]),
+              and([
+                eq(get("body.type"), BAD_NONCE_TYPE),
+                gt(retries, 0),
+              ]),
+              () =>
+                runSignedPost(cfg)({
+                  url: validUrl,
+                  payload,
+                  accountKey,
+                  accountUrl,
+                  useJwk,
+                  accept,
+                  retries: retries - 1,
+                }),
+              pipe([acmeErrorOf, reject]),
+            ]),
+          ],
+        ),
+    ],
+  );
+
 // Creates a stateful ACME HTTP transport backed by closures (no classes)
 export const createTransport = ({
   directory,
@@ -228,141 +357,23 @@ export const createTransport = ({
   maxResponseBytes = DEFAULT_MAX_RESPONSE_BYTES,
   allowedOrigin,
   allowInsecureHttp = false,
-}) => {
-  const effectiveOrigin = allowedOrigin ?? originOf(directory?.newNonce);
-  const state = { nonces: [] };
-
-  const requireOrigin = switchCase([
-    () => Boolean(effectiveOrigin),
-    identity,
-    () => reject(new Error("Invalid ACME directory: missing valid newNonce origin.")),
-  ]);
-
-  const consumeCachedNonce = (target) => target.nonces.pop() ?? "";
-
-  const clearCachedNonces = () => {
-    state.nonces.length = 0;
-  };
-
-  const pushNonce = (nonce) =>
-    pipe(state.nonces, [
-      tap.if(gte(size, MAX_CACHED_NONCES), callProp("shift")),
-      callProp("push", nonce),
-    ]);
-
-  const saveNonce = switchCase([
-    pipe([get("replay-nonce", ""), isEmpty]),
-    identity,
-    pipe([get("replay-nonce"), isBase64UrlToken]),
-    tap(pipe([get("replay-nonce"), pushNonce])),
-    () => reject(new Error("ACME server returned a malformed Replay-Nonce header.")),
-  ]);
-
-  const fetchFreshNonce = () =>
-    pipe(
-      directory,
-      [
-        requireOrigin,
-        get("newNonce"),
-        fetchHead({ fetch, timeoutMs, allowedOrigin: effectiveOrigin, allowInsecureHttp }),
-        switchCase([
-          get("ok"),
-          pipe([
-            headersOf,
-            get("replay-nonce", ""),
-            switchCase([
-              isBase64UrlToken,
-              identity,
-              () => reject(new Error("ACME server returned a missing or malformed Replay-Nonce header.")),
-            ]),
-          ]),
-          (response) => reject(new Error(`Failed to fetch ACME nonce (${response.status})`)),
-        ]),
-      ],
-    );
-
-  const getNonce = pipe([
-    requireOrigin,
-    consumeCachedNonce,
-    switchCase([
-      not(isEmpty),
-      identity,
-      fetchFreshNonce,
-    ]),
-  ]);
-
-  const signedPost = ({
-    url,
-    payload,
-    accountKey,
-    accountUrl,
-    useJwk = false,
-    accept = "application/json",
-    retries = 3,
-  }) =>
-    pipe(
-      url,
-      [
-        requireOrigin,
-        switchCase([
-          or([() => useJwk, () => Boolean(accountUrl)]),
-          identity,
-          () => reject(new Error("accountUrl is required for authenticated ACME requests.")),
-        ]),
-        tap(
-          switchCase([
-            () => Boolean(accountUrl),
-            () =>
-              pipe(accountUrl, [
-                validateUrl({ allowedOrigin: effectiveOrigin, allowInsecureHttp }),
-              ]),
-            identity,
-          ]),
-        ),
-        validateUrl({ allowedOrigin: effectiveOrigin, allowInsecureHttp }),
-        (validUrl) =>
-          pipe(
-            state,
-            [
-              getNonce,
-              (nonce) => signJws({ payload, url: validUrl, nonce, accountKey, accountUrl }),
-              (jws) =>
-                fetch(validUrl, {
-                  method: "POST",
-                  headers: {
-                    "Content-Type": "application/jose+json",
-                    Accept: accept,
-                  },
-                  body: JSON.stringify(jws),
-                  redirect: "error",
-                  signal: AbortSignal.timeout(timeoutMs),
-                }),
-              readResponse(maxResponseBytes),
-              tap.if(eq(get("body.type"), BAD_NONCE_TYPE), clearCachedNonces),
-              tap(pipe([get("headers"), saveNonce])),
-              switchCase([
-                get("ok"),
-                pick(["status", "headers", "body"]),
-                and([
-                  eq(get("body.type"), BAD_NONCE_TYPE),
-                  gt(retries, 0),
-                ]),
-                () =>
-                  signedPost({
-                    url: validUrl,
-                    payload,
-                    accountKey,
-                    accountUrl,
-                    useJwk,
-                    accept,
-                    retries: retries - 1,
-                  }),
-                pipe([acmeErrorOf, reject]),
-              ]),
-            ],
-          ),
-      ],
-    );
-
-  return { getNonce: () => getNonce(state), signedPost };
-};
+}) =>
+  pipe(
+    directory,
+    [
+      all({
+        directory: identity,
+        fetch: () => fetch,
+        timeoutMs: () => timeoutMs,
+        maxResponseBytes: () => maxResponseBytes,
+        allowInsecureHttp: () => allowInsecureHttp,
+        effectiveOrigin: () => allowedOrigin ?? originOf(directory?.newNonce),
+        state: () => ({ nonces: [] }),
+      }),
+      assign({ getNonce: makeGetNonce }),
+      (cfg) => ({
+        getNonce: () => cfg.getNonce(cfg.state),
+        signedPost: runSignedPost(cfg),
+      }),
+    ],
+  );

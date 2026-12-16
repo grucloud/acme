@@ -18,7 +18,7 @@ import {
   readCert,
 } from "./store.js";
 
-const { and, assign, get, map, not, pipe, switchCase, tap, tryCatch } = rubico;
+const { all, and, assign, get, map, not, pipe, switchCase, tap, tryCatch } = rubico;
 
 const CHALLENGE_PREFIX = "/.well-known/acme-challenge/";
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -42,10 +42,9 @@ const validateList = (name) =>
 const closeHttpServer = switchCase([
   Boolean,
   (server) =>
-    new Promise((resolveClose) => {
-      server.closeAllConnections();
-      server.close(resolveClose);
-    }),
+    new Promise((resolveClose) =>
+      pipe(server, [tap(callProp("closeAllConnections")), tap(callProp("close", resolveClose))]),
+    ),
   () => undefined,
 ]);
 
@@ -56,15 +55,25 @@ const handleChallengeRequest = (challenges) => (req, res) =>
       pipe([
         callProp("slice", CHALLENGE_PREFIX.length),
         (token) => challenges.get(token),
-        (value) => {
-          res.writeHead(value ? 200 : 404, { "Content-Type": "text/plain" });
-          res.end(value ?? "Not found");
-        },
+        switchCase([
+          Boolean,
+          (value) =>
+            pipe(res, [
+              tap(callProp("writeHead", 200, { "Content-Type": "text/plain" })),
+              tap(callProp("end", value)),
+            ]),
+          () =>
+            pipe(res, [
+              tap(callProp("writeHead", 404, { "Content-Type": "text/plain" })),
+              tap(callProp("end", "Not found")),
+            ]),
+        ]),
       ]),
-      (url) => {
-        res.writeHead(301, { Location: `https://${req.headers.host}${url}` });
-        res.end();
-      },
+      (url) =>
+        pipe(res, [
+          tap(callProp("writeHead", 301, { Location: `https://${req.headers.host}${url}` })),
+          tap(callProp("end")),
+        ]),
     ]),
   ]);
 
@@ -77,53 +86,58 @@ export const startChallengeHttpServer = ({ port = 80 } = {}) =>
     tap((server) => once(server, "listening")),
   ]);
 
-const buildManagedHandle = ({ certPath, domainKey, certificate, httpServer, renew, renewBeforeDays, checkIntervalMs, onError }) => {
-  const key = exportPrivatePem(domainKey);
-  const state = { timer: undefined };
-
-  const checkAndRenew = (onRenew = identity) =>
-    pipe(
-      { certPath, renew },
-      [
-        switchCase([
-          pipe([get("certPath"), readCert, isCertFresh(renewBeforeDays)]),
-          () => false,
-          pipe([
-            loadOrRenewCertificate({ renewBeforeDays }),
-            tap((nextCert) => onRenew({ key, cert: nextCert })),
-            () => true,
-          ]),
+const checkAndRenewFor = ({ certPath, renew, key, renewBeforeDays }) => (onRenew = identity) =>
+  pipe(
+    { certPath, renew },
+    [
+      switchCase([
+        pipe([get("certPath"), readCert, isCertFresh(renewBeforeDays)]),
+        () => false,
+        pipe([
+          loadOrRenewCertificate({ renewBeforeDays }),
+          tap((nextCert) => onRenew({ key, cert: nextCert })),
+          () => true,
         ]),
-      ],
-    );
+      ]),
+    ],
+  );
 
-  const startRenewal = (onRenew) => {
-    clearInterval(state.timer);
-    state.timer = setInterval(() => {
-      pipe(
-        { onRenew },
-        [tryCatch(({ onRenew: notify }) => checkAndRenew(notify), onError)],
-      );
-    }, checkIntervalMs);
-    state.timer.unref();
-    return state.timer;
-  };
-
-  const stop = () => {
-    clearInterval(state.timer);
-    state.timer = undefined;
-    return closeHttpServer(httpServer);
-  };
-
-  return {
-    key,
-    cert: certificate,
-    httpServer,
-    checkAndRenew,
-    startRenewal,
-    stop,
-  };
-};
+const buildManagedHandle = ({ certPath, domainKey, certificate, httpServer, renew, renewBeforeDays, checkIntervalMs, onError }) =>
+  pipe(
+    domainKey,
+    [
+      all({
+        key: exportPrivatePem,
+        state: () => ({ timer: undefined }),
+      }),
+      assign({
+        checkAndRenew: ({ key }) => checkAndRenewFor({ certPath, renew, key, renewBeforeDays }),
+      }),
+      all({
+        key: get("key"),
+        cert: () => certificate,
+        httpServer: () => httpServer,
+        checkAndRenew: get("checkAndRenew"),
+        startRenewal: ({ state, checkAndRenew }) => (onRenew) =>
+          pipe([
+            tap(() => clearInterval(state.timer)),
+            () =>
+              setInterval(
+                () => pipe({ onRenew }, [tryCatch(({ onRenew: notify }) => checkAndRenew(notify), onError)]),
+                checkIntervalMs,
+              ),
+            tap(callProp("unref")),
+            tap((timer) => (state.timer = timer)),
+          ])(),
+        stop: ({ state }) => () =>
+          pipe(state, [
+            tap((s) => clearInterval(s.timer)),
+            tap((s) => (s.timer = undefined)),
+            () => closeHttpServer(httpServer),
+          ]),
+      }),
+    ],
+  );
 
 // Provisions, persists, and schedules renewal for an ACME certificate
 export const manageCertificate = ({
@@ -198,14 +212,10 @@ export const manageCertificate = ({
             challengeType,
             onChallenge:
               onChallenge ??
-              (({ token, keyAuthorization }) => {
-                challenges.set(token, keyAuthorization);
-              }),
+              (({ token, keyAuthorization }) => challenges.set(token, keyAuthorization)),
             onChallengeCleanup:
               onChallengeCleanup ??
-              (({ token }) => {
-                challenges.delete(token);
-              }),
+              (({ token }) => challenges.delete(token)),
           }),
       }),
       assign({

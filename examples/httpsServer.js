@@ -21,10 +21,11 @@ const parseList = pipe([
   filter(Boolean),
 ]);
 
-const handleRequest = (_req, res) => {
-  res.writeHead(200, { "Content-Type": "text/plain" });
-  res.end("Hello over ACME-managed TLS!\n");
-};
+const handleRequest = (_req, res) =>
+  pipe(res, [
+    tap(callProp("writeHead", 200, { "Content-Type": "text/plain" })),
+    tap(callProp("end", "Hello over ACME-managed TLS!\n")),
+  ]);
 
 const createAppHttpsServer = ({ key, cert, httpsPort }) =>
   pipe(
@@ -64,18 +65,25 @@ export const startTlsServer = ({
               httpsServer: ({ managed: { key, cert } }) =>
                 createAppHttpsServer({ key, cert, httpsPort }),
             }),
-            tap(({ httpsServer, managed: { startRenewal } }) => {
-              startRenewal(({ key, cert }) => httpsServer.setSecureContext({ key, cert }));
-              console.log(`HTTPS server listening on :${httpsPort} (HTTP-01 responder on :${httpPort})`);
-            }),
+            tap(({ httpsServer, managed: { startRenewal } }) =>
+              pipe(httpsServer, [
+                tap((server) => startRenewal((ctx) => server.setSecureContext(ctx))),
+                tap(() =>
+                  console.log(
+                    `HTTPS server listening on :${httpsPort} (HTTP-01 responder on :${httpPort})`,
+                  ),
+                ),
+              ]),
+            ),
           ],
         ),
     ],
   );
 
 pipe(
-  process.argv[1],
+  process.argv,
   [
+    get(1),
     tap.if(
       and([Boolean, pipe([resolve, eq(identity, fileURLToPath(import.meta.url))])]),
       () =>
@@ -97,10 +105,13 @@ pipe(
               httpsPort: pipe([get("HTTPS_PORT", 443), Number]),
               renewBeforeDays: pipe([get("ACME_RENEW_BEFORE_DAYS", 30), Number]),
             }),
-            tryCatch(startTlsServer, (error) => {
-              console.error(error.message);
-              process.exitCode = 1;
-            }),
+            tryCatch(
+              startTlsServer,
+              pipe([
+                tap((error) => console.error(error.message)),
+                () => (process.exitCode = 1),
+              ]),
+            ),
           ],
         ),
     ),
