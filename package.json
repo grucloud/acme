@@ -47,11 +47,16 @@
   "packageManager": "pnpm@12.25.1",
   "scripts": {
     "check": "node --check index.js client.js crypto.js http.js manager.js store.js acmeServer.js examples/*.js test/*.js",
+    "lint": "eslint .",
     "test": "node --test test/*.test.js",
     "test:integration": "node --test test/integration.test.js",
     "test:coverage": "node --test --experimental-test-coverage --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 --test-coverage-include='*.js' --test-coverage-exclude='test/**' --test-coverage-exclude='examples/**' test/*.test.js"
   },
   "dependencies": {
     "rubico": "2.24.0"
+  },
+  "devDependencies": {
+    "@grucloud/eslint-plugin-rubico": "0.5.0",
+    "eslint": "^10.17.0"
   }
 }

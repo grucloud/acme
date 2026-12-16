@@ -201,8 +201,10 @@ const nameForCn = pipe([
 
 const derExtension = ({ oid, critical = false, value }) =>
   pipe(
-    [der.derOid(oid)],
+    oid,
     [
+      der.derOid,
+      (encodedOid) => [encodedOid],
       switchCase([() => critical, (items) => [...items, DER_BOOL_TRUE], identity]),
       (items) => [...items, der.derOctetString(value)],
       der.derSequence,
@@ -919,21 +921,24 @@ export const createAcmeServer = ({
       httpPort,
       certValidityDays,
       fetch,
-      nonces: new Set(),
-      accountsByThumbprint: new Map(),
-      accountsByUrl: new Map(),
-      orders: new Map(),
-      authzs: new Map(),
-      challenges: new Map(),
-      certsByUrl: new Map(),
-      certsByDer: new Map(),
       accountSeq: 0,
       orderSeq: 0,
       authzSeq: 0,
       certSeq: 0,
     },
     [
-      assign({ ca: createTestCa, server: () => createHttpServer({}) }),
+      assign({
+        nonces: () => new Set(),
+        accountsByThumbprint: () => new Map(),
+        accountsByUrl: () => new Map(),
+        orders: () => new Map(),
+        authzs: () => new Map(),
+        challenges: () => new Map(),
+        certsByUrl: () => new Map(),
+        certsByDer: () => new Map(),
+        ca: createTestCa,
+        server: () => createHttpServer({}),
+      }),
       tap(({ server }) => server.listen(port, host)),
       tap(({ server }) => once(server, "listening")),
       assign({

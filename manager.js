@@ -70,11 +70,14 @@ const handleChallengeRequest = (challenges) => (req, res) =>
             ]),
         ]),
       ]),
-      (url) =>
-        pipe(res, [
-          tap(callProp("writeHead", 301, { Location: `https://${req.headers.host}${url}` })),
-          tap(callProp("end")),
-        ]),
+      pipe([
+        prepend(`https://${req.headers.host}`),
+        (location) =>
+          pipe(res, [
+            tap(callProp("writeHead", 301, { Location: location })),
+            tap(callProp("end")),
+          ]),
+      ]),
     ]),
   ]);
 
@@ -162,9 +165,10 @@ export const manageCertificate = ({
   onError = (err) => console.error("ACME renewal failed:", err.message),
 }) =>
   pipe(
-    { domains, contact, challenges: new Map() },
+    { domains, contact },
     [
       assign({
+        challenges: () => new Map(),
         domains: pipe([get("domains"), validateList("domains")]),
         contact: pipe([get("contact"), validateList("contact"), map(toContactUri)]),
         stateDir: () => ensureStateDir(stateDir),

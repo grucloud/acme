@@ -60,26 +60,17 @@ test("ensureStateDir validates input and creates state directory with 0o700 perm
           tap((info) => assert.equal(info.mode & 0o777, 0o700)),
         ]),
     ],
-  ),
-);
+  ));
 
 test("writeAtomic writes content with requested mode and leaves no .tmp file", (context) =>
   pipe("acme-store-atomic-", [
     makeTempDir(context),
     joinIn("secret.txt"),
     tap((filePath) => pipe("atomic-value", [writeAtomic({ path: filePath, mode: 0o600 })])),
-    tap((filePath) =>
-      pipe(filePath, [
-        (p) => readFile(p, "utf8"),
-        (content) => assert.equal(content, "atomic-value"),
-      ]),
-    ),
-    tap((filePath) =>
-      pipe(filePath, [stat, (info) => assert.equal(info.mode & 0o777, 0o600)]),
-    ),
+    tap(pipe([(p) => readFile(p, "utf8"), (content) => assert.equal(content, "atomic-value")])),
+    tap(pipe([stat, (info) => assert.equal(info.mode & 0o777, 0o600)])),
     pipe([append(".tmp"), (tmpPath) => assert.rejects(() => readFile(tmpPath, "utf8"))]),
-  ]),
-);
+  ]));
 
 test("loadOrCreateKey creates and reloads private keys for both KeyPair and bare KeyObject", (context) =>
   pipe("acme-store-key-", [
@@ -92,12 +83,7 @@ test("loadOrCreateKey creates and reloads private keys for both KeyPair and bare
     }),
     assign({
       created: ({ pairPath, counters }) =>
-        pipe(pairPath, [
-          loadOrCreateKey(() => {
-            counters.pairCalls += 1;
-            return generateAccountKey();
-          }),
-        ]),
+        pipe(pairPath, [loadOrCreateKey(pipe([tap(() => (counters.pairCalls += 1)), () => generateAccountKey()]))]),
     }),
     tap(({ counters, pairPath }) =>
       pipe(pairPath, [
@@ -108,28 +94,17 @@ test("loadOrCreateKey creates and reloads private keys for both KeyPair and bare
     ),
     assign({
       reloaded: ({ pairPath, counters }) =>
-        pipe(pairPath, [
-          loadOrCreateKey(() => {
-            counters.pairCalls += 1;
-            return generateAccountKey();
-          }),
-        ]),
+        pipe(pairPath, [loadOrCreateKey(pipe([tap(() => (counters.pairCalls += 1)), () => generateAccountKey()]))]),
     }),
-    tap(({ counters, created, reloaded }) => {
-      assert.equal(counters.pairCalls, 1);
-      assert.equal(exportPrivatePem(reloaded), exportPrivatePem(created));
-    }),
+    tap(({ counters }) => assert.equal(counters.pairCalls, 1)),
+    tap(({ created, reloaded }) => assert.equal(exportPrivatePem(reloaded), exportPrivatePem(created))),
     assign({
       bare: pipe([get("barePath"), loadOrCreateKey(() => generateAccountKey().privateKey)]),
     }),
     tap(({ bare, barePath }) =>
-      pipe(barePath, [
-        (p) => readFile(p, "utf8"),
-        (diskPem) => assert.equal(exportPrivatePem(bare), diskPem),
-      ]),
+      pipe(barePath, [(p) => readFile(p, "utf8"), (diskPem) => assert.equal(exportPrivatePem(bare), diskPem)]),
     ),
-  ]),
-);
+  ]));
 
 test("loadOrCreateAccount registers once, persists { url }, and reloads from disk", (context) =>
   pipe("acme-store-acct-", [
@@ -142,18 +117,12 @@ test("loadOrCreateAccount registers once, persists { url }, and reloads from dis
     }),
     assign({
       mockClient: ({ counters }) => ({
-        createAccount: ({ contact, termsOfServiceAgreed }) =>
-          pipe(
-            { contact, termsOfServiceAgreed },
-            [
-              tap(() => {
-                counters.calls += 1;
-              }),
-              tap((args) => assert.deepEqual(args.contact, [])),
-              tap((args) => assert.equal(args.termsOfServiceAgreed, true)),
-              () => ({ url: "https://acme.example/acct/42", account: { status: "valid" } }),
-            ],
-          ),
+        createAccount: pipe([
+          tap(() => (counters.calls += 1)),
+          tap((args) => assert.deepEqual(args.contact, [])),
+          tap((args) => assert.equal(args.termsOfServiceAgreed, true)),
+          () => ({ url: "https://acme.example/acct/42", account: { status: "valid" } }),
+        ]),
       }),
     }),
     assign({
@@ -179,12 +148,9 @@ test("loadOrCreateAccount registers once, persists { url }, and reloads from dis
           }),
         ]),
     }),
-    tap(({ counters, reloaded }) => {
-      assert.equal(counters.calls, 1);
-      assert.deepEqual(reloaded, { url: "https://acme.example/acct/42" });
-    }),
-  ]),
-);
+    tap(({ counters }) => assert.equal(counters.calls, 1)),
+    tap(({ reloaded }) => assert.deepEqual(reloaded, { url: "https://acme.example/acct/42" })),
+  ]));
 
 test("readCert, isCertFresh, and loadOrRenewCertificate manage certificate lifecycle", (context) =>
   pipe("acme-store-cert-", [
@@ -210,13 +176,7 @@ test("readCert, isCertFresh, and loadOrRenewCertificate manage certificate lifec
         pipe(
           {
             certPath,
-            renew: () =>
-              pipe(freshPem, [
-                tap(() => {
-                  counters.renewCalls += 1;
-                }),
-                (certificate) => ({ certificate }),
-              ]),
+            renew: () => pipe(freshPem, [tap(() => (counters.renewCalls += 1)), (certificate) => ({ certificate })]),
           },
           [loadOrRenewCertificate()],
         ),
@@ -237,19 +197,11 @@ test("readCert, isCertFresh, and loadOrRenewCertificate manage certificate lifec
           {
             certPath,
             renew: () =>
-              pipe("should-not-run", [
-                tap(() => {
-                  counters.renewCalls += 1;
-                }),
-                (certificate) => ({ certificate }),
-              ]),
+              pipe("should-not-run", [tap(() => (counters.renewCalls += 1)), (certificate) => ({ certificate })]),
           },
           [loadOrRenewCertificate({ renewBeforeDays: 30 })],
         ),
     }),
-    tap(({ counters, reused, freshPem }) => {
-      assert.equal(counters.renewCalls, 1);
-      assert.equal(reused, freshPem);
-    }),
-  ]),
-);
+    tap(({ counters }) => assert.equal(counters.renewCalls, 1)),
+    tap(({ reused, freshPem }) => assert.equal(reused, freshPem)),
+  ]));

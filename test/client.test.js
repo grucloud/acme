@@ -5,94 +5,47 @@ import { createServer } from "node:http";
 import { text } from "node:stream/consumers";
 import { test } from "node:test";
 import rubico from "rubico";
+import append from "rubico/x/append.js";
+import pluck from "rubico/x/pluck.js";
 import callProp from "rubico/x/callProp.js";
 import find from "rubico/x/find.js";
 import identity from "rubico/x/identity.js";
 import isFunction from "rubico/x/isFunction.js";
 import prepend from "rubico/x/prepend.js";
+import { createAcmeClient, dns01Value, generateAccountKey, generateDomainKey, keyAuthorization } from "../index.js";
 import {
-  createAcmeClient,
-  dns01Value,
-  generateAccountKey,
-  generateDomainKey,
-  keyAuthorization,
-} from "../index.js";
-import { closeHttpServer } from "./helpers.js";
+  closeHttpServer,
+  createNextNonce,
+  createSendJson,
+  orderPathFromFinalize,
+  sendCertificate,
+  sendDirectory,
+  sendNonce,
+  sendWithNonce,
+} from "./helpers.js";
 
-const { all, and, assign, eq, every, filter, get, map, not, or, pipe, switchCase, tap } = rubico;
+const { and, assign, eq, every, forEach, get, map, not, or, pipe, switchCase, tap } = rubico;
 
 const HASH_BY_ALG = { ES384: "sha384", ES512: "sha512", RS256: "sha256" };
 
-const startMockAcme = (
-  context,
-  {
-    failChallengeFor,
-    injectBadNonceOn = [],
-    omitLocationOn = [],
-    injectChallengeToken,
-    delayOrderReady = false,
-    pollsBeforeValid = 1,
-    retryAfterHeader = "0",
-    overrideDirectory,
-    overrideAuthzUrl,
-    overrideFinalizeUrl,
-    errorResponseOn = {},
-    redirectOn = [],
-    stallOn = [],
-    overrideAccountLocation,
-    overrideOrderLocation,
-    injectReplayNonce,
-    initialAuthzStatus,
-    overrideCertificateBody,
-    overrideCertificateContentType,
-    omitCertificateUrl = false,
-    invalidatePriorNoncesOnBadNonce = false,
-    failOrderOnPoll = false,
-    failOrderWithoutDetail = false,
-    omitFinalizeOnOrderPoll = false,
-    immediateValidOrder = false,
-  } = {},
-) => {
-  const state = {
-    nonceSeq: 0,
-    activeNonces: new Set(),
-    baseUrl: "",
-    accountSeq: 0,
-    orderSeq: 0,
-    accounts: new Map(),
-    orders: new Map(),
-    authzs: new Map(),
-    challenges: new Map(),
-    certificates: new Map(),
-    revocations: [],
-    badNonceRemaining: [...injectBadNonceOn],
-  };
+const createMockState = ({ injectBadNonceOn = [] }) => ({
+  nonceSeq: 0,
+  activeNonces: new Set(),
+  baseUrl: "",
+  accountSeq: 0,
+  orderSeq: 0,
+  accounts: new Map(),
+  orders: new Map(),
+  authzs: new Map(),
+  challenges: new Map(),
+  certificates: new Map(),
+  revocations: [],
+  badNonceRemaining: [...injectBadNonceOn],
+});
 
-  const nextNonce = () =>
-    pipe((state.nonceSeq += 1), [String, prepend("nonce-"), tap((n) => state.activeNonces.add(n))]);
-
-  const sendJson = (res) => ({ status, body, headers = {} }) =>
-    pipe(res, [
-      tap(callProp("writeHead", status, {
-        "Content-Type": "application/json",
-        "Replay-Nonce": nextNonce(),
-        ...headers,
-      })),
-      tap(callProp("end", pipe(body, [switchCase([eq(identity, null), () => "", JSON.stringify])]))),
-    ]);
-
-  const pollHeaderValue = () =>
-    pipe({ value: retryAfterHeader }, [
-      switchCase([pipe([get("value"), isFunction]), ({ value }) => value(), get("value")]),
-    ]);
-
-  const pollHeadersOf = () =>
-    pipe([
-      pollHeaderValue,
-      switchCase([eq(identity, ""), () => ({}), (value) => ({ "Retry-After": value })]),
-    ])();
-
-  const verifyRequestJws = ({ rawBody, expectedUrl }) =>
+const createVerifyRequestJws =
+  ({ state }) =>
+  ({ rawBody, expectedUrl }) =>
     pipe(rawBody, [
       JSON.parse,
       (jws) => ({
@@ -101,14 +54,16 @@ const startMockAcme = (
       }),
       tap(({ header }) => assert.equal(header.url, expectedUrl)),
       switchCase([
-        ({ header }) => !state.activeNonces.delete(header.nonce),
+        not(({ header }) => state.activeNonces.delete(header.nonce)),
         () => ({ badNonce: true }),
         pipe([
           assign({
             publicKey: ({ header }) =>
-              header.kid
-                ? state.accounts.get(header.kid).publicKey
-                : createPublicKey({ key: header.jwk, format: "jwk" }),
+              switchCase([
+                () => header.kid,
+                () => state.accounts.get(header.kid).publicKey,
+                () => createPublicKey({ key: header.jwk, format: "jwk" }),
+              ])(),
           }),
           tap(({ jws, header, publicKey }) =>
             pipe(HASH_BY_ALG, [
@@ -118,7 +73,10 @@ const startMockAcme = (
                 verify(
                   hash,
                   Buffer.from(`${jws.protected}.${jws.payload}`),
-                  { key: publicKey, dsaEncoding: header.alg.startsWith("ES") ? "ieee-p1363" : undefined },
+                  {
+                    key: publicKey,
+                    dsaEncoding: switchCase([() => header.alg.startsWith("ES"), () => "ieee-p1363", () => undefined])(),
+                  },
                   Buffer.from(jws.signature, "base64url"),
                 ),
               (valid) => assert.equal(valid, true),
@@ -128,7 +86,8 @@ const startMockAcme = (
             badNonce: false,
             header,
             publicKey,
-            payload: pipe(jws.payload, [
+            payload: pipe(jws, [
+              get("payload"),
               switchCase([
                 eq(identity, ""),
                 identity,
@@ -140,132 +99,166 @@ const startMockAcme = (
       ]),
     ]);
 
-  const handleAuthzPoll = ({ res, url }) =>
+const createPollHeaders = ({ retryAfterHeader = "0" }) =>
+  pipe([
+    () => retryAfterHeader,
+    switchCase([isFunction, (value) => value(), identity]),
+    switchCase([eq(identity, ""), () => ({}), (value) => ({ "Retry-After": value })]),
+  ]);
+
+const allAuthorized = (state) =>
+  pipe([
+    get("order.authorizations", []),
+    every(pipe([(url) => state.authzs.get(url), eq(get("authz.status"), "valid")])),
+  ]);
+
+const failAuthorization = (domain) =>
+  pipe([
+    tap((entry) => (entry.authz.status = "invalid")),
+    get("authz.challenges.0"),
+    tap((challenge) => (challenge.status = "invalid")),
+    tap(
+      (challenge) =>
+        (challenge.error = {
+          type: "urn:ietf:params:acme:error:unauthorized",
+          detail: `Invalid response from ${domain}`,
+        }),
+    ),
+  ]);
+
+const completeAuthorization = ({ state, delayOrderReady }) =>
+  pipe([
+    tap((entry) => (entry.authz.status = "valid")),
+    tap(pipe([get("authz.challenges"), forEach((challenge) => (challenge.status = "valid"))])),
+    (entry) => state.orders.get(entry.orderUrl),
+    tap.if(and([Boolean, not(() => delayOrderReady), allAuthorized(state)]), (entry) => (entry.order.status = "ready")),
+  ]);
+
+const createHandleAuthzPoll =
+  ({ failChallengeFor, delayOrderReady, pollsBeforeValid = 1, state, sendJson, pollHeadersOf }) =>
+  ({ res, url }) =>
     pipe(url, [
       (u) => state.authzs.get(u),
-      tap(
-        switchCase([
-          eq(get("authz.status"), "processing"),
-          tap((entry) => {
-            entry.polls += 1;
+      tap.if(
+        eq(get("authz.status"), "processing"),
+        pipe([
+          tap((entry) => (entry.polls += 1)),
+          tap.if(
+            (entry) => entry.polls >= pollsBeforeValid,
             switchCase([
-              () => entry.polls >= pollsBeforeValid,
-              () =>
-                pipe(entry, [
-                  switchCase([
-                    eq(get("authz.identifier.value"), failChallengeFor),
-                    () => {
-                      entry.authz.status = "invalid";
-                      entry.authz.challenges[0].status = "invalid";
-                      entry.authz.challenges[0].error = {
-                        type: "urn:ietf:params:acme:error:unauthorized",
-                        detail: `Invalid response from ${failChallengeFor}`,
-                      };
-                    },
-                    () => {
-                      entry.authz.status = "valid";
-                      entry.authz.challenges.forEach((c) => {
-                        c.status = "valid";
-                      });
-                      const orderEntry = state.orders.get(entry.orderUrl);
-                      const allValid = pipe(orderEntry?.order.authorizations ?? [], [
-                        every(pipe([(aUrl) => state.authzs.get(aUrl), eq(get("authz.status"), "valid")])),
-                      ]);
-                      switchCase([
-                        () => Boolean(orderEntry && !delayOrderReady && allValid),
-                        () => {
-                          orderEntry.order.status = "ready";
-                        },
-                        identity,
-                      ])();
-                    },
-                  ]),
-                ]),
-              identity,
-            ])();
-          }),
-          identity,
+              eq(get("authz.identifier.value"), failChallengeFor),
+              failAuthorization(failChallengeFor),
+              completeAuthorization({ state, delayOrderReady }),
+            ]),
+          ),
         ]),
       ),
       (entry) => sendJson(res)({ status: 200, body: entry.authz, headers: pollHeadersOf() }),
     ]);
 
-  const handleOrderPoll = ({ res, url }) =>
+const mockCertificate = pipe([
+  get("order.identifiers"),
+  pluck("value"),
+  callProp("join", ","),
+  prepend("cert-for-"),
+  Buffer.from,
+  callProp("toString", "base64"),
+  (encoded) => `-----BEGIN CERTIFICATE-----\n${encoded}\n-----END CERTIFICATE-----\n`,
+]);
+
+const createHandleOrderPoll =
+  ({
+    delayOrderReady,
+    overrideCertificateBody,
+    omitCertificateUrl,
+    failOrderOnPoll,
+    failOrderWithoutDetail,
+    omitFinalizeOnOrderPoll,
+    state,
+    sendJson,
+    pollHeadersOf,
+  }) =>
+  ({ res, url }) =>
     pipe(url, [
       (u) => state.orders.get(u),
       tap(
         switchCase([
           and([() => delayOrderReady, eq(get("order.status"), "pending")]),
           switchCase([
+            allAuthorized(state),
             pipe([
-              get("order.authorizations"),
-              every(pipe([(aUrl) => state.authzs.get(aUrl), eq(get("authz.status"), "valid")])),
+              tap((entry) => (entry.readyPolls += 1)),
+              tap.if(
+                (entry) => entry.readyPolls >= 2,
+                (entry) => (entry.order.status = "ready"),
+              ),
             ]),
-            (entry) => {
-              entry.readyPolls += 1;
-              switchCase([
-                () => entry.readyPolls >= 2,
-                () => {
-                  entry.order.status = "ready";
-                },
-                identity,
-              ])();
-            },
             identity,
           ]),
           eq(get("order.status"), "processing"),
-          (entry) => {
-            entry.polls += 1;
+          pipe([
+            tap((entry) => (entry.polls += 1)),
             switchCase([
               () => failOrderOnPoll,
-              () => {
-                entry.order.status = "invalid";
-                switchCase([
-                  () => !failOrderWithoutDetail,
-                  () => {
-                    entry.order.error = {
+              pipe([
+                tap((entry) => (entry.order.status = "invalid")),
+                tap.if(
+                  not(() => failOrderWithoutDetail),
+                  (entry) =>
+                    (entry.order.error = {
                       type: "urn:ietf:params:acme:error:serverInternal",
                       detail: "CA issuance failed",
-                    };
-                  },
-                  identity,
-                ])();
-              },
-              () => {
-                entry.order.status = "valid";
-                switchCase([
-                  () => !omitCertificateUrl,
-                  () => {
-                    entry.order.certificate = entry.certUrl;
-                  },
-                  identity,
-                ])();
-                state.certificates.set(
-                  entry.certUrl,
-                  overrideCertificateBody ??
-                    `-----BEGIN CERTIFICATE-----\n${Buffer.from(
-                      `cert-for-${entry.order.identifiers.map((i) => i.value).join(",")}`,
-                    ).toString("base64")}\n-----END CERTIFICATE-----\n`,
-                );
-              },
-            ])();
-          },
+                    }),
+                ),
+              ]),
+              pipe([
+                tap((entry) => (entry.order.status = "valid")),
+                tap.if(
+                  not(() => omitCertificateUrl),
+                  (entry) => (entry.order.certificate = entry.certUrl),
+                ),
+                (entry) => state.certificates.set(entry.certUrl, overrideCertificateBody ?? mockCertificate(entry)),
+              ]),
+            ]),
+          ]),
           identity,
         ]),
       ),
       (entry) =>
         sendJson(res)({
           status: 200,
-          body: omitFinalizeOnOrderPoll ? { ...entry.order, finalize: undefined } : entry.order,
+          body: switchCase([
+            () => omitFinalizeOnOrderPoll,
+            () => ({ ...entry.order, finalize: undefined }),
+            () => entry.order,
+          ])(),
           headers: pollHeadersOf(),
         }),
     ]);
 
-  const handleVerifiedPost = ({ req, res, url, payload, publicKey }) =>
+const createHandleVerifiedPost =
+  ({
+    omitLocationOn = [],
+    injectChallengeToken,
+    overrideAuthzUrl,
+    overrideFinalizeUrl,
+    overrideAccountLocation,
+    overrideOrderLocation,
+    initialAuthzStatus,
+    overrideCertificateContentType,
+    immediateValidOrder,
+    state,
+    nextNonce,
+    sendJson,
+    handleAuthzPoll,
+    handleOrderPoll,
+  }) =>
+  ({ req, res, url, payload, publicKey }) =>
     switchCase([
       eq(() => req.url, "/new-account"),
       () =>
-        pipe((state.accountSeq += 1), [
+        pipe(state, [
+          (s) => (s.accountSeq += 1),
           String,
           prepend(`${state.baseUrl}/acct/`),
           (accountUrl) => ({
@@ -277,56 +270,60 @@ const startMockAcme = (
             sendJson(res)({
               status: 201,
               body: account,
-              headers: omitLocationOn.includes("/new-account")
-                ? {}
-                : { Location: overrideAccountLocation ?? accountUrl },
+              headers: switchCase([
+                () => omitLocationOn.includes("/new-account"),
+                () => ({}),
+                () => ({ Location: overrideAccountLocation ?? accountUrl }),
+              ])(),
             }),
         ]),
       eq(() => req.url, "/new-order"),
       () =>
-        pipe((state.orderSeq += 1), [
+        pipe(state, [
+          (s) => (s.orderSeq += 1),
           (id) => ({ id, orderUrl: `${state.baseUrl}/order/${id}` }),
           assign({
             authzUrls: ({ id, orderUrl }) =>
-              pipe(
-                payload.identifiers,
-                [
-                  map((identifier, idx) =>
-                    pipe(overrideAuthzUrl ?? `${state.baseUrl}/authz/${id}-${idx}`, [
-                      (authzUrl) => ({
-                        authzUrl,
-                        token: injectChallengeToken ?? `tok-${id}-${idx}`,
-                        httpChallengeUrl: `${authzUrl}/http`,
-                        dnsChallengeUrl: `${authzUrl}/dns`,
+              pipe(payload, [
+                get("identifiers"),
+                map((identifier, idx) =>
+                  pipe([
+                    () => overrideAuthzUrl ?? `${state.baseUrl}/authz/${id}-${idx}`,
+                    (authzUrl) => ({
+                      authzUrl,
+                      token: injectChallengeToken ?? `tok-${id}-${idx}`,
+                      httpChallengeUrl: `${authzUrl}/http`,
+                      dnsChallengeUrl: `${authzUrl}/dns`,
+                    }),
+                    assign({
+                      authz: ({ token, httpChallengeUrl, dnsChallengeUrl }) => ({
+                        status: initialAuthzStatus ?? "pending",
+                        identifier,
+                        challenges: [
+                          { type: "http-01", url: httpChallengeUrl, status: initialAuthzStatus ?? "pending", token },
+                          { type: "dns-01", url: dnsChallengeUrl, status: initialAuthzStatus ?? "pending", token },
+                        ],
                       }),
-                      assign({
-                        authz: ({ token, httpChallengeUrl, dnsChallengeUrl }) => ({
-                          status: initialAuthzStatus ?? "pending",
-                          identifier,
-                          challenges: [
-                            { type: "http-01", url: httpChallengeUrl, status: initialAuthzStatus ?? "pending", token },
-                            { type: "dns-01", url: dnsChallengeUrl, status: initialAuthzStatus ?? "pending", token },
-                          ],
-                        }),
-                      }),
-                      tap(({ authzUrl, authz, httpChallengeUrl, dnsChallengeUrl }) => {
-                        state.authzs.set(authzUrl, { authz, polls: 0, orderUrl });
-                        state.challenges.set(httpChallengeUrl, authzUrl);
-                        state.challenges.set(dnsChallengeUrl, authzUrl);
-                      }),
-                      get("authzUrl"),
-                    ]),
-                  ),
-                ],
-              ),
+                    }),
+                    tap(({ authzUrl, authz }) => state.authzs.set(authzUrl, { authz, polls: 0, orderUrl })),
+                    tap(({ authzUrl, httpChallengeUrl }) => state.challenges.set(httpChallengeUrl, authzUrl)),
+                    tap(({ authzUrl, dnsChallengeUrl }) => state.challenges.set(dnsChallengeUrl, authzUrl)),
+                    get("authzUrl"),
+                  ])(),
+                ),
+              ]),
           }),
           assign({
             order: ({ id, orderUrl, authzUrls }) => ({
-              status: immediateValidOrder ? "valid" : "pending",
+              status: switchCase([() => immediateValidOrder, () => "valid", () => "pending"])(),
               identifiers: payload.identifiers,
               authorizations: authzUrls,
               finalize: overrideFinalizeUrl ?? `${orderUrl}/finalize`,
-              ...(immediateValidOrder ? { certificate: `${state.baseUrl}/cert/${id}` } : {}),
+              ...switchCase([
+                () => immediateValidOrder,
+                () => ({ certificate: `${state.baseUrl}/cert/${id}` }),
+                () => ({}),
+              ])(),
             }),
           }),
           tap(({ id }) =>
@@ -335,7 +332,9 @@ const startMockAcme = (
               () =>
                 state.certificates.set(
                   `${state.baseUrl}/cert/${id}`,
-                  `-----BEGIN CERTIFICATE-----\n${Buffer.from("pre-valid-cert").toString("base64")}\n-----END CERTIFICATE-----\n`,
+                  `-----BEGIN CERTIFICATE-----\n${Buffer.from("pre-valid-cert").toString(
+                    "base64",
+                  )}\n-----END CERTIFICATE-----\n`,
                 ),
               identity,
             ])(),
@@ -353,9 +352,11 @@ const startMockAcme = (
             sendJson(res)({
               status: 201,
               body: order,
-              headers: omitLocationOn.includes("/new-order")
-                ? {}
-                : { Location: overrideOrderLocation ?? orderUrl },
+              headers: switchCase([
+                () => omitLocationOn.includes("/new-order"),
+                () => ({}),
+                () => ({ Location: overrideOrderLocation ?? orderUrl }),
+              ])(),
             }),
         ]),
       () => state.authzs.has(url),
@@ -365,17 +366,18 @@ const startMockAcme = (
         pipe(url, [
           (u) => state.challenges.get(u),
           (authzUrl) => state.authzs.get(authzUrl),
-          (entry) => {
-            entry.authz.status = "processing";
-            const challenge = pipe(entry.authz.challenges, [find(eq(get("url"), url))]);
-            challenge.status = "processing";
-            return sendJson(res)({ status: 200, body: challenge });
-          },
+          pipe([
+            tap((entry) => (entry.authz.status = "processing")),
+            get("authz.challenges"),
+            find(eq(get("url"), url)),
+            tap((challenge) => (challenge.status = "processing")),
+            (challenge) => sendJson(res)({ status: 200, body: challenge }),
+          ]),
         ]),
       () => url.endsWith("/finalize"),
       () =>
         pipe(url, [
-          callProp("slice", 0, -"/finalize".length),
+          orderPathFromFinalize,
           (orderUrl) => state.orders.get(orderUrl),
           switchCase([
             not(eq(get("order.status"), "ready")),
@@ -387,30 +389,27 @@ const startMockAcme = (
                   detail: 'Order\'s status is not "ready"',
                 },
               }),
-            (entry) => {
-              assert.ok(payload.csr.length > 20);
-              entry.finalized = true;
-              entry.order.status = "processing";
-              return sendJson(res)({ status: 200, body: entry.order });
-            },
+            pipe([
+              tap(() => assert.ok(payload.csr.length > 20)),
+              tap((entry) => (entry.finalized = true)),
+              tap((entry) => (entry.order.status = "processing")),
+              (entry) => sendJson(res)({ status: 200, body: entry.order }),
+            ]),
           ]),
         ]),
       () => state.orders.has(url),
       () => handleOrderPoll({ res, url }),
       () => state.certificates.has(url),
       () =>
-        pipe(res, [
-          tap(callProp("writeHead", 200, {
-            "Content-Type": overrideCertificateContentType ?? "application/pem-certificate-chain",
-            "Replay-Nonce": nextNonce(),
-          })),
-          tap(callProp("end", state.certificates.get(url))),
-        ]),
+        sendCertificate({
+          res,
+          nextNonce,
+          certificates: state.certificates,
+          url,
+          contentType: overrideCertificateContentType,
+        }),
       eq(() => req.url, "/revoke-cert"),
-      () => {
-        state.revocations.push(payload);
-        return sendJson(res)({ status: 200, body: null });
-      },
+      pipe([tap(() => state.revocations.push(payload)), () => sendJson(res)({ status: 200, body: null })]),
       () =>
         sendJson(res)({
           status: 404,
@@ -418,104 +417,113 @@ const startMockAcme = (
         }),
     ])();
 
-  const handlePost = ({ req, res, url }) =>
+const createHandlePost =
+  ({ invalidatePriorNoncesOnBadNonce, state, sendJson, verifyRequestJws, handleVerifiedPost }) =>
+  ({ req, res, url }) =>
     pipe(req, [
       text,
       (rawBody) => verifyRequestJws({ rawBody, expectedUrl: url }),
       switchCase([
-        (verified) => verified.badNonce || state.badNonceRemaining.includes(req.url),
-        () => {
-          pipe(req.url, [
-            (u) => state.badNonceRemaining.indexOf(u),
-            switchCase([
-              not(eq(identity, -1)),
-              (idx) => state.badNonceRemaining.splice(idx, 1),
-              identity,
+        or([get("badNonce"), () => state.badNonceRemaining.includes(req.url)]),
+        pipe([
+          tap(() =>
+            pipe(req, [
+              get("url"),
+              (u) => state.badNonceRemaining.indexOf(u),
+              switchCase([not(eq(identity, -1)), (idx) => state.badNonceRemaining.splice(idx, 1), identity]),
             ]),
-          ]);
-          switchCase([() => invalidatePriorNoncesOnBadNonce, () => state.activeNonces.clear(), identity])();
-          return sendJson(res)({
-            status: 400,
-            body: { type: "urn:ietf:params:acme:error:badNonce", detail: "JWS has an invalid anti-replay nonce" },
-          });
-        },
+          ),
+          tap.if(
+            () => invalidatePriorNoncesOnBadNonce,
+            () => state.activeNonces.clear(),
+          ),
+          () =>
+            sendJson(res)({
+              status: 400,
+              body: { type: "urn:ietf:params:acme:error:badNonce", detail: "JWS has an invalid anti-replay nonce" },
+            }),
+        ]),
         ({ payload, publicKey }) => handleVerifiedPost({ req, res, url, payload, publicKey }),
       ]),
     ]);
 
-  return pipe(
-    createServer((req, res) =>
-      pipe(
-        { req, res, url: `${state.baseUrl}${req.url}` },
-        [
+const listenMock = ({
+  context,
+  overrideDirectory,
+  errorResponseOn = {},
+  redirectOn = [],
+  stallOn = [],
+  injectReplayNonce,
+  state,
+  nextNonce,
+  sendJson,
+  handlePost,
+}) =>
+  pipe([
+    () =>
+      createServer((req, res) =>
+        pipe({ req, res }, [
+          assign({ url: () => `${state.baseUrl}${req.url}` }),
           switchCase([
             () => stallOn.includes(req.url),
             () =>
-              setTimeout(() => {
-                switchCase([
-                  () => !res.writableEnded,
-                  () => sendJson(res)({ status: 200, body: { status: "valid" }, headers: { Location: `${state.baseUrl}/acct/stalled` } }),
-                  identity,
-                ])();
-              }, 200).unref(),
+              setTimeout(
+                () =>
+                  switchCase([
+                    not(() => res.writableEnded),
+                    () =>
+                      sendJson(res)({
+                        status: 200,
+                        body: { status: "valid" },
+                        headers: { Location: `${state.baseUrl}/acct/stalled` },
+                      }),
+                    identity,
+                  ])(),
+                200,
+              ).unref(),
             () => redirectOn.includes(req.url),
             () =>
-              pipe(res, [
-                tap(callProp("writeHead", 302, { Location: `${state.baseUrl}/redirected` })),
-                tap(callProp("end", "")),
+              pipe(state, [
+                get("baseUrl"),
+                append("/redirected"),
+                (location) =>
+                  pipe(res, [tap(callProp("writeHead", 302, { Location: location })), tap(callProp("end", ""))]),
               ]),
             () => Boolean(errorResponseOn[req.url]),
             () =>
-              pipe(errorResponseOn[req.url], [
-                (custom) =>
-                  pipe(res, [
-                    tap(callProp("writeHead", custom.status, {
-                      "Content-Type": custom.contentType ?? "text/plain",
-                      "Replay-Nonce": nextNonce(),
-                    })),
-                    tap(callProp("end", custom.body)),
-                  ]),
+              pipe(errorResponseOn, [
+                get([req.url]),
+                ({ status, contentType, body }) =>
+                  sendWithNonce({ res, nextNonce, status, contentType: contentType ?? "text/plain", body }),
               ]),
             and([eq(get("req.method"), "GET"), eq(get("req.url"), "/directory")]),
-            () =>
-              pipe(res, [
-                tap(callProp("writeHead", 200, { "Content-Type": "application/json" })),
-                tap(callProp("end", JSON.stringify({
-                  newNonce: `${state.baseUrl}/new-nonce`,
-                  newAccount: `${state.baseUrl}/new-account`,
-                  newOrder: `${state.baseUrl}/new-order`,
-                  revokeCert: `${state.baseUrl}/revoke-cert`,
-                  ...overrideDirectory,
-                }))),
-              ]),
+            () => sendDirectory({ res, baseUrl: state.baseUrl, overrides: overrideDirectory }),
             and([eq(get("req.method"), "HEAD"), eq(get("req.url"), "/new-nonce")]),
-            () =>
-              pipe(res, [
-                tap(callProp("writeHead", 200, {
-                  "Replay-Nonce": injectReplayNonce ?? nextNonce(),
-                  "Cache-Control": "no-store",
-                })),
-                tap(callProp("end", "")),
-              ]),
+            () => sendNonce({ res, nextNonce, override: injectReplayNonce }),
             handlePost,
           ]),
-        ],
+        ]),
       ),
-    ),
-    [
-      tap((server) => server.listen(0, "127.0.0.1")),
-      tap((server) => once(server, "listening")),
-      tap((server) => context.after(closeHttpServer(server))),
-      tap((server) => {
-        state.baseUrl = `http://127.0.0.1:${server.address().port}`;
-      }),
-      () => ({ directoryUrl: `${state.baseUrl}/directory`, revocations: state.revocations, baseUrl: state.baseUrl }),
-    ],
-  );
-};
+    tap(callProp("listen", 0, "127.0.0.1")),
+    tap((server) => once(server, "listening")),
+    tap((server) => context.after(closeHttpServer(server))),
+    tap((server) => (state.baseUrl = `http://127.0.0.1:${server.address().port}`)),
+    () => ({ directoryUrl: `${state.baseUrl}/directory`, revocations: state.revocations, baseUrl: state.baseUrl }),
+  ])();
 
-const setupClient = (mockOpts = {}, clientOpts = {}) => (context) =>
-  pipe(context, [
+const startMockAcme = (context, options = {}) =>
+  pipe({ ...options, context }, [
+    assign({ state: createMockState, pollHeadersOf: createPollHeaders }),
+    assign({ nextNonce: createNextNonce("nonce-"), verifyRequestJws: createVerifyRequestJws }),
+    assign({ sendJson: createSendJson }),
+    assign({ handleAuthzPoll: createHandleAuthzPoll, handleOrderPoll: createHandleOrderPoll }),
+    assign({ handleVerifiedPost: createHandleVerifiedPost }),
+    assign({ handlePost: createHandlePost }),
+    listenMock,
+  ]);
+
+const setupClient = (mockOpts = {}, clientOpts = {}) =>
+  pipe([
     (ctx) => startMockAcme(ctx, mockOpts),
     assign({
       client: ({ directoryUrl }) => createAcmeClient({ directoryUrl, pollIntervalMs: 1, ...clientOpts }),
@@ -523,32 +531,30 @@ const setupClient = (mockOpts = {}, clientOpts = {}) => (context) =>
     }),
   ]);
 
-const setupAccount = (mockOpts = {}, clientOpts = {}, accountOpts = {}) => (context) =>
-  pipe(context, [
+const setupAccount = (mockOpts = {}, clientOpts = {}, accountOpts = {}) =>
+  pipe([
     setupClient(mockOpts, clientOpts),
     assign({
       acct: ({ client, accountKey }) => client.createAccount({ accountKey, ...accountOpts }),
     }),
   ]);
 
-test("obtainCertificate completes full http-01 flow for multiple domains", (context) =>
-  pipe(context, [
+test(
+  "obtainCertificate completes full http-01 flow for multiple domains",
+  pipe([
     setupClient(),
     assign({
       domainKey: () => generateDomainKey(),
       presented: () => [],
       cleaned: () => [],
     }),
-    tap(({ client }) => {
-      assert.ok(client.directory.newNonce);
-      assert.ok(client.directory.newAccount);
-      assert.ok(client.directory.newOrder);
-      assert.ok(client.directory.revokeCert);
-      assert.equal(client.getDirectory(), client.directory);
-    }),
+    tap(({ client }) => assert.ok(client.directory.newNonce)),
+    tap(({ client }) => assert.ok(client.directory.newAccount)),
+    tap(({ client }) => assert.ok(client.directory.newOrder)),
+    tap(({ client }) => assert.ok(client.directory.revokeCert)),
+    tap(({ client }) => assert.equal(client.getDirectory(), client.directory)),
     assign({
-      acct: ({ client, accountKey }) =>
-        client.createAccount({ accountKey, contact: ["mailto:ops@example.com"] }),
+      acct: ({ client, accountKey }) => client.createAccount({ accountKey, contact: ["mailto:ops@example.com"] }),
     }),
     tap(({ acct }) => assert.equal(acct.account.status, "valid")),
     assign({
@@ -563,22 +569,28 @@ test("obtainCertificate completes full http-01 flow for multiple domains", (cont
           onChallengeCleanup: (info) => cleaned.push(info.domain),
         }),
     }),
-    tap(({ presented, cleaned, accountKey, result, domainKey }) => {
-      assert.equal(presented.length, 2);
-      assert.deepEqual(presented.map((p) => p.domain), ["example.com", "www.example.com"]);
+    tap(({ presented }) => assert.equal(presented.length, 2)),
+    tap(({ presented }) =>
+      assert.deepEqual(
+        presented.map((p) => p.domain),
+        ["example.com", "www.example.com"],
+      ),
+    ),
+    tap(({ presented, accountKey }) =>
       presented.forEach((item) =>
         assert.equal(item.keyAuthorization, keyAuthorization({ token: item.token, accountKey })),
-      );
-      assert.deepEqual(cleaned, ["example.com", "www.example.com"]);
-      assert.equal(result.order.status, "valid");
-      assert.match(result.certificate, /^-----BEGIN CERTIFICATE-----/);
-      assert.equal(result.domainKey, domainKey);
-    }),
+      ),
+    ),
+    tap(({ cleaned }) => assert.deepEqual(cleaned, ["example.com", "www.example.com"])),
+    tap(({ result }) => assert.equal(result.order.status, "valid")),
+    tap(({ result }) => assert.match(result.certificate, /^-----BEGIN CERTIFICATE-----/)),
+    tap(({ result, domainKey }) => assert.equal(result.domainKey, domainKey)),
   ]),
 );
 
-test("obtainCertificate completes dns-01 challenge flow and generates a key when omitted", (context) =>
-  pipe(context, [
+test(
+  "obtainCertificate completes dns-01 challenge flow and generates a key when omitted",
+  pipe([
     setupAccount(),
     assign({ dnsRecords: () => [] }),
     assign({
@@ -592,17 +604,16 @@ test("obtainCertificate completes dns-01 challenge flow and generates a key when
             dnsRecords.push({ domain, dns01, expected: dns01Value({ token, accountKey }) }),
         }),
     }),
-    tap(({ dnsRecords, result }) => {
-      assert.equal(dnsRecords.length, 1);
-      assert.equal(dnsRecords[0].dns01, dnsRecords[0].expected);
-      assert.ok(result.domainKey.privateKey);
-      assert.equal(result.order.status, "valid");
-    }),
+    tap(({ dnsRecords }) => assert.equal(dnsRecords.length, 1)),
+    tap(({ dnsRecords }) => assert.equal(dnsRecords[0].dns01, dnsRecords[0].expected)),
+    tap(({ result }) => assert.ok(result.domainKey.privateKey)),
+    tap(({ result }) => assert.equal(result.order.status, "valid")),
   ]),
 );
 
-test("client automatically retries once on badNonce", (context) =>
-  pipe(context, [
+test(
+  "client automatically retries once on badNonce",
+  pipe([
     setupAccount({ injectBadNonceOn: ["/new-order"] }),
     ({ client, accountKey, acct }) =>
       client.createOrder({ accountKey, accountUrl: acct.url, domains: ["retry.example"] }),
@@ -610,8 +621,9 @@ test("client automatically retries once on badNonce", (context) =>
   ]),
 );
 
-test("obtainCertificate cleans up challenges and rejects when authorization fails", (context) =>
-  pipe(context, [
+test(
+  "obtainCertificate cleans up challenges and rejects when authorization fails",
+  pipe([
     setupAccount({ failChallengeFor: "bad.example" }),
     assign({ cleaned: () => [] }),
     tap(({ client, accountKey, acct, cleaned }) =>
@@ -630,8 +642,9 @@ test("obtainCertificate cleans up challenges and rejects when authorization fail
   ]),
 );
 
-test("revokeCertificate sends leaf DER base64url to revokeCert endpoint", (context) =>
-  pipe(context, [
+test(
+  "revokeCertificate sends leaf DER base64url to revokeCert endpoint",
+  pipe([
     setupAccount(),
     assign({ leafBytes: () => Buffer.from("sample-leaf-der") }),
     assign({
@@ -643,10 +656,10 @@ test("revokeCertificate sends leaf DER base64url to revokeCert endpoint", (conte
           reason: 4,
         }),
     }),
-    tap(({ response, revocations, leafBytes }) => {
-      assert.equal(response.status, 200);
-      assert.deepEqual(revocations, [{ certificate: leafBytes.toString("base64url"), reason: 4 }]);
-    }),
+    tap(({ response }) => assert.equal(response.status, 200)),
+    tap(({ revocations, leafBytes }) =>
+      assert.deepEqual(revocations, [{ certificate: leafBytes.toString("base64url"), reason: 4 }]),
+    ),
   ]),
 );
 
@@ -658,8 +671,7 @@ test("rejects non-loopback http directory URLs unless allowInsecureHttp is enabl
         fetch: () => Promise.reject(new Error("should not be called")),
       }),
     /https|insecure/i,
-  ),
-);
+  ));
 
 test("rejects cross-origin server URLs (SSRF protection) and disables HTTP redirects", (context) =>
   pipe([
@@ -686,26 +698,28 @@ test("rejects cross-origin server URLs (SSRF protection) and disables HTTP redir
           ),
       ]),
     () =>
-      pipe([], [
-        (fetchCalls) =>
-          pipe(context, [
-            setupAccount(
-              { redirectOn: ["/new-order"] },
-              {
-                fetch: (url, init) => {
-                  fetchCalls.push(init);
-                  return globalThis.fetch(url, init);
+      pipe(
+        [],
+        [
+          (fetchCalls) =>
+            pipe(context, [
+              setupAccount(
+                { redirectOn: ["/new-order"] },
+                {
+                  fetch: (url, init) =>
+                    pipe(url, [tap(() => fetchCalls.push(init)), (target) => globalThis.fetch(target, init)]),
                 },
-              },
-            ),
-            tap(({ client, accountKey, acct }) =>
-              assert.rejects(() => client.createOrder({ accountKey, accountUrl: acct.url, domains: ["redir.example"] })),
-            ),
-            tap(() => assert.ok(pipe(fetchCalls, [every(eq(get("redirect"), "error"))]))),
-          ]),
-      ]),
-  ])(),
-);
+              ),
+              tap(({ client, accountKey, acct }) =>
+                assert.rejects(() =>
+                  client.createOrder({ accountKey, accountUrl: acct.url, domains: ["redir.example"] }),
+                ),
+              ),
+              tap(() => assert.ok(pipe(fetchCalls, [every(eq(get("redirect"), "error"))]))),
+            ]),
+        ],
+      ),
+  ])());
 
 test("clamps excessive Retry-After delays to maxRetryDelayMs and times out stalled requests", (context) =>
   pipe([
@@ -719,13 +733,11 @@ test("clamps excessive Retry-After delays to maxRetryDelayMs and times out stall
               accountKey,
               accountUrl: acct.url,
               domains: ["capped.example"],
-              onChallenge: () => {},
+              onChallenge: () => undefined,
             }),
         }),
-        tap(({ result, start }) => {
-          assert.equal(result.order.status, "valid");
-          assert.ok(Date.now() - start < 500);
-        }),
+        tap(({ result }) => assert.equal(result.order.status, "valid")),
+        tap(({ start }) => assert.ok(Date.now() - start < 500)),
       ]),
     () =>
       pipe(context, [
@@ -736,11 +748,11 @@ test("clamps excessive Retry-After delays to maxRetryDelayMs and times out stall
             or([eq(get("name"), "TimeoutError"), (err) => /timeout|aborted/i.test(err.message)]),
           ),
       ]),
-  ])(),
-);
+  ])());
 
-test("rejects invalid challenge tokens from ACME server before invoking onChallenge", (context) =>
-  pipe(context, [
+test(
+  "rejects invalid challenge tokens from ACME server before invoking onChallenge",
+  pipe([
     setupAccount({ injectChallengeToken: "../../evil" }),
     assign({ runtime: () => ({ called: false }) }),
     tap(({ client, accountKey, acct, runtime }) =>
@@ -750,9 +762,7 @@ test("rejects invalid challenge tokens from ACME server before invoking onChalle
             accountKey,
             accountUrl: acct.url,
             domains: ["evil.example"],
-            onChallenge: () => {
-              runtime.called = true;
-            },
+            onChallenge: () => (runtime.called = true),
           }),
         /token/i,
       ),
@@ -761,8 +771,9 @@ test("rejects invalid challenge tokens from ACME server before invoking onChalle
   ]),
 );
 
-test("handles concurrent getAuthorizations requests without nonce collisions", (context) =>
-  pipe(context, [
+test(
+  "handles concurrent getAuthorizations requests without nonce collisions",
+  pipe([
     setupAccount({ injectBadNonceOn: ["/authz/1-0", "/authz/1-0", "/authz/1-1"] }),
     assign({
       orderRes: ({ client, accountKey, acct }) =>
@@ -780,21 +791,22 @@ test("handles concurrent getAuthorizations requests without nonce collisions", (
   ]),
 );
 
-test("preserves plain-text HTTP error bodies without corrupting Error properties", (context) =>
-  pipe(context, [
+test(
+  "preserves plain-text HTTP error bodies without corrupting Error properties",
+  pipe([
     setupAccount({
       errorResponseOn: { "/new-order": { status: 502, contentType: "text/plain", body: "Bad Gateway" } },
     }),
     ({ client, accountKey, acct }) =>
       assert.rejects(
         () => client.createOrder({ accountKey, accountUrl: acct.url, domains: ["err.example"] }),
-        (err) => {
-          assert.equal(err.status, 502);
-          assert.equal(err.message, "Bad Gateway");
-          assert.equal(err.detail, "Bad Gateway");
-          assert.equal(err["0"], undefined);
-          return true;
-        },
+        pipe([
+          tap((err) => assert.equal(err.status, 502)),
+          tap((err) => assert.equal(err.message, "Bad Gateway")),
+          tap((err) => assert.equal(err.detail, "Bad Gateway")),
+          tap((err) => assert.equal(err["0"], undefined)),
+          () => true,
+        ]),
       ),
   ]),
 );
@@ -818,25 +830,26 @@ test("rejects missing Location headers and missing accountUrl on kid endpoints",
         ({ client, accountKey }) =>
           assert.rejects(() => client.createOrder({ accountKey, domains: ["nokid.example"] }), /accountUrl/i),
       ]),
-  ])(),
-);
+  ])());
 
-test("waits for order status ready before calling finalize in obtainCertificate", (context) =>
-  pipe(context, [
+test(
+  "waits for order status ready before calling finalize in obtainCertificate",
+  pipe([
     setupAccount({ delayOrderReady: true }),
     ({ client, accountKey, acct }) =>
       client.obtainCertificate({
         accountKey,
         accountUrl: acct.url,
         domains: ["ready.example"],
-        onChallenge: () => {},
+        onChallenge: () => undefined,
       }),
     tap((result) => assert.equal(result.order.status, "valid")),
   ]),
 );
 
-test("supports HTTP-date format in Retry-After header", (context) =>
-  pipe(context, [
+test(
+  "supports HTTP-date format in Retry-After header",
+  pipe([
     setupAccount(
       { pollsBeforeValid: 2, retryAfterHeader: () => new Date(Date.now() + 20).toUTCString() },
       { pollIntervalMs: 800, maxRetryDelayMs: 200 },
@@ -848,67 +861,60 @@ test("supports HTTP-date format in Retry-After header", (context) =>
           accountKey,
           accountUrl: acct.url,
           domains: ["httpdate.example"],
-          onChallenge: () => {},
+          onChallenge: () => undefined,
         }),
     }),
-    tap(({ result, start }) => {
-      assert.equal(result.order.status, "valid");
-      assert.ok(Date.now() - start < 500);
-    }),
+    tap(({ result }) => assert.equal(result.order.status, "valid")),
+    tap(({ start }) => assert.ok(Date.now() - start < 500)),
   ]),
 );
 
 test("rejects directory without valid newNonce origin and URLs with embedded credentials", () =>
-  pipe(
-    { mockFetch: () => Promise.reject(new Error("fetch should not be called")) },
-    [
-      tap(({ mockFetch }) =>
-        assert.rejects(
-          () =>
-            createAcmeClient({
-              directory: { newAccount: "http://127.0.0.1:9999/new-account" },
-              fetch: mockFetch,
-            }),
-          /directory|origin|newNonce/i,
-        ),
+  pipe({ mockFetch: () => Promise.reject(new Error("fetch should not be called")) }, [
+    tap(({ mockFetch }) =>
+      assert.rejects(
+        () =>
+          createAcmeClient({
+            directory: { newAccount: "http://127.0.0.1:9999/new-account" },
+            fetch: mockFetch,
+          }),
+        /directory|origin|newNonce/i,
       ),
-      ({ mockFetch }) =>
-        assert.rejects(
-          () =>
-            createAcmeClient({
-              directoryUrl: "https://user:secret@acme.example/directory",
-              fetch: mockFetch,
-            }),
-          /credentials/i,
-        ),
-    ],
-  ),
-);
+    ),
+    ({ mockFetch }) =>
+      assert.rejects(
+        () =>
+          createAcmeClient({
+            directoryUrl: "https://user:secret@acme.example/directory",
+            fetch: mockFetch,
+          }),
+        /credentials/i,
+      ),
+  ]));
 
 test("enforces maxResponseBytes limit and rejects malformed Replay-Nonce headers", (context) =>
   pipe([
     () =>
-      pipe(
-        startMockAcme(context, {
-          errorResponseOn: {
-            "/directory": { status: 200, contentType: "application/json", body: JSON.stringify({ pad: "x".repeat(512) }) },
-          },
-        }),
-        [
-          ({ directoryUrl }) =>
-            assert.rejects(
-              () => createAcmeClient({ directoryUrl, maxResponseBytes: 64 }),
-              /exceeds|too large|size/i,
-            ),
-        ],
-      ),
+      pipe([
+        () =>
+          startMockAcme(context, {
+            errorResponseOn: {
+              "/directory": {
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({ pad: "x".repeat(512) }),
+              },
+            },
+          }),
+        ({ directoryUrl }) =>
+          assert.rejects(() => createAcmeClient({ directoryUrl, maxResponseBytes: 64 }), /exceeds|too large|size/i),
+      ])(),
     () =>
       pipe(context, [
         setupClient({ injectReplayNonce: "bad nonce with spaces!" }),
         ({ client, accountKey }) => assert.rejects(() => client.createAccount({ accountKey }), /nonce/i),
       ]),
-  ])(),
-);
+  ])());
 
 test("validates cross-origin Location headers and resolves relative Location paths", (context) =>
   pipe([
@@ -927,11 +933,11 @@ test("validates cross-origin Location headers and resolves relative Location pat
         }),
         tap(({ orderRes, baseUrl }) => assert.equal(orderRes.url, `${baseUrl}/order/1`)),
       ]),
-  ])(),
-);
+  ])());
 
-test("createOrder normalizes Unicode and uppercase domains to deduplicated Punycode identifiers", (context) =>
-  pipe(context, [
+test(
+  "createOrder normalizes Unicode and uppercase domains to deduplicated Punycode identifiers",
+  pipe([
     setupAccount(),
     ({ client, accountKey, acct }) =>
       client.createOrder({
@@ -943,19 +949,18 @@ test("createOrder normalizes Unicode and uppercase domains to deduplicated Punyc
   ]),
 );
 
-test("revokeCertificate rejects asynchronously on bad PEM/reason and supports domainKey JWK revocation", (context) =>
-  pipe(context, [
+test(
+  "revokeCertificate rejects asynchronously on bad PEM/reason and supports domainKey JWK revocation",
+  pipe([
     setupAccount(),
     tap(({ client, accountKey, acct }) =>
-      pipe(
-        {
+      pipe([
+        () => ({
           badCall: client.revokeCertificate({ accountKey, accountUrl: acct.url, certificatePem: "not-a-pem" }),
-        },
-        [
-          tap(({ badCall }) => assert.equal(badCall instanceof Promise, true)),
-          ({ badCall }) => assert.rejects(() => badCall, /Invalid PEM/),
-        ],
-      ),
+        }),
+        tap(({ badCall }) => assert.equal(badCall instanceof Promise, true)),
+        ({ badCall }) => assert.rejects(() => badCall, /Invalid PEM/),
+      ])(),
     ),
     assign({
       leafBytes: () => Buffer.from("domain-key-revocation-der"),
@@ -975,15 +980,16 @@ test("revokeCertificate rejects asynchronously on bad PEM/reason and supports do
       res: ({ client, domainKey, pem }) =>
         client.revokeCertificate({ accountKey: domainKey, certificatePem: pem, reason: 1 }),
     }),
-    tap(({ res, revocations, leafBytes }) => {
-      assert.equal(res.status, 200);
-      assert.deepEqual(revocations, [{ certificate: leafBytes.toString("base64url"), reason: 1 }]);
-    }),
+    tap(({ res }) => assert.equal(res.status, 200)),
+    tap(({ revocations, leafBytes }) =>
+      assert.deepEqual(revocations, [{ certificate: leafBytes.toString("base64url"), reason: 1 }]),
+    ),
   ]),
 );
 
-test("runs onChallengeCleanup when onChallenge throws and guards maxPollAttempts <= 0", (context) =>
-  pipe(context, [
+test(
+  "runs onChallengeCleanup when onChallenge throws and guards maxPollAttempts <= 0",
+  pipe([
     setupAccount({ pollsBeforeValid: 3 }),
     assign({ cleaned: () => [], runtime: () => ({ postCount: 0 }) }),
     tap(({ client, accountKey, acct, cleaned }) =>
@@ -1021,7 +1027,7 @@ test("runs onChallengeCleanup when onChallenge throws and guards maxPollAttempts
             accountKey,
             accountUrl: acct.url,
             domains: ["zeropoll.example"],
-            onChallenge: () => {},
+            onChallenge: () => undefined,
           }),
         /timed out/i,
       ),
@@ -1040,9 +1046,7 @@ test("cancels oversized response stream and rejects JSON array directory/error r
                 new Response(
                   new ReadableStream({
                     pull: (controller) => controller.enqueue(new Uint8Array(128).fill(65)),
-                    cancel: () => {
-                      state.streamCancelled = true;
-                    },
+                    cancel: () => (state.streamCancelled = true),
                   }),
                   { status: 200, headers: { "Content-Type": "application/json" } },
                 ),
@@ -1079,18 +1083,18 @@ test("cancels oversized response stream and rejects JSON array directory/error r
         ({ client, accountKey, acct }) =>
           assert.rejects(
             () => client.createOrder({ accountKey, accountUrl: acct.url, domains: ["arrerr.example"] }),
-            (err) => {
-              assert.equal(err.status, 400);
-              assert.equal(err["0"], undefined);
-              return true;
-            },
+            pipe([
+              tap((err) => assert.equal(err.status, 400)),
+              tap((err) => assert.equal(err["0"], undefined)),
+              () => true,
+            ]),
           ),
       ]),
-  ]),
-);
+  ]));
 
-test("validates accountUrl origin on signedPost (prevents cross-origin kid injection)", (context) =>
-  pipe(context, [
+test(
+  "validates accountUrl origin on signedPost (prevents cross-origin kid injection)",
+  pipe([
     setupClient(),
     ({ client, accountKey }) =>
       assert.rejects(
@@ -1118,9 +1122,7 @@ test("fails fast on terminal authorizations before onChallenge and validates dow
                 accountKey,
                 accountUrl: acct.url,
                 domains: ["already-invalid.example"],
-                onChallenge: () => {
-                  runtime.called = true;
-                },
+                onChallenge: () => (runtime.called = true),
               }),
             /ended with status "invalid"/,
           ),
@@ -1137,7 +1139,7 @@ test("fails fast on terminal authorizations before onChallenge and validates dow
                 accountKey,
                 accountUrl: acct.url,
                 domains: ["nocert.example"],
-                onChallenge: () => {},
+                onChallenge: () => undefined,
               }),
             /certificate URL/i,
           ),
@@ -1155,13 +1157,12 @@ test("fails fast on terminal authorizations before onChallenge and validates dow
                 accountKey,
                 accountUrl: acct.url,
                 domains: ["badpem.example"],
-                onChallenge: () => {},
+                onChallenge: () => undefined,
               }),
             /PEM certificate/i,
           ),
       ]),
-  ])(),
-);
+  ])());
 
 test("badNonce retry uses freshest Replay-Nonce instead of burning stale pooled nonces", (context) =>
   pipe({ runtime: { orderPollAttempts: 0 } }, [
@@ -1171,16 +1172,11 @@ test("badNonce retry uses freshest Replay-Nonce instead of burning stale pooled 
           setupAccount(
             { injectBadNonceOn: ["/order/1"], invalidatePriorNoncesOnBadNonce: true },
             {
-              fetch: (url, init) => {
-                switchCase([
-                  () => String(url).endsWith("/order/1"),
-                  () => {
-                    runtime.orderPollAttempts += 1;
-                  },
-                  identity,
-                ])();
-                return globalThis.fetch(url, init);
-              },
+              fetch: (url, init) =>
+                pipe(url, [
+                  tap.if(pipe([String, callProp("endsWith", "/order/1")]), () => (runtime.orderPollAttempts += 1)),
+                  (target) => globalThis.fetch(target, init),
+                ]),
             },
           ),
         ]),
@@ -1204,65 +1200,57 @@ test("badNonce retry uses freshest Replay-Nonce instead of burning stale pooled 
           orderUrl: seed.url,
         }),
     }),
-    tap(({ fetched, runtime }) => {
-      assert.equal(fetched.status, "pending");
-      assert.equal(runtime.orderPollAttempts, 2);
-    }),
-  ]),
-);
+    tap(({ fetched }) => assert.equal(fetched.status, "pending")),
+    tap(({ runtime }) => assert.equal(runtime.orderPollAttempts, 2)),
+  ]));
 
 test("covers createAccount/createOrder optional fields, pre-valid orders, missing challenge type, cleanup errors, invalid orders, and Retry-After fallbacks", (context) =>
   pipe([
     generateAccountKey,
     (accountKey) => ({ accountKey }),
     tap(({ accountKey }) =>
-      pipe(
-        context,
-        [
-          (ctx) => startMockAcme(ctx, { initialAuthzStatus: "valid", immediateValidOrder: true }),
-          assign({
-            dirObj: pipe([get("directoryUrl"), (u) => globalThis.fetch(u), callProp("json")]),
-          }),
-          assign({
-            directClient: ({ dirObj }) => createAcmeClient({ directory: dirObj, pollIntervalMs: 1 }),
-          }),
-          assign({
-            acct: ({ directClient }) => directClient.createAccount({ accountKey, onlyReturnExisting: true }),
-          }),
-          assign({
-            dated: ({ directClient, acct }) =>
-              directClient.createOrder({
-                accountKey,
-                accountUrl: acct.url,
-                domains: ["dated.example"],
-                notBefore: "2026-01-01T00:00:00Z",
-                notAfter: "2026-06-01T00:00:00Z",
-              }),
-          }),
-          tap(({ dated }) => assert.equal(dated.order.status, "valid")),
-          assign({
-            preValidResult: ({ directClient, acct }) =>
-              directClient.obtainCertificate({
-                accountKey,
-                accountUrl: acct.url,
-                domains: ["prevalid.example"],
-              }),
-          }),
-          tap(({ preValidResult }) => assert.equal(preValidResult.order.status, "valid")),
-          assign({
-            revokeNoReason: ({ directClient, acct, preValidResult }) =>
-              directClient.revokeCertificate({
-                accountKey,
-                accountUrl: acct.url,
-                certificatePem: preValidResult.certificate,
-              }),
-          }),
-          tap(({ revokeNoReason, revocations }) => {
-            assert.equal(revokeNoReason.status, 200);
-            assert.equal(revocations[0].reason, undefined);
-          }),
-        ],
-      ),
+      pipe(context, [
+        (ctx) => startMockAcme(ctx, { initialAuthzStatus: "valid", immediateValidOrder: true }),
+        assign({
+          dirObj: pipe([get("directoryUrl"), (u) => globalThis.fetch(u), callProp("json")]),
+        }),
+        assign({
+          directClient: ({ dirObj }) => createAcmeClient({ directory: dirObj, pollIntervalMs: 1 }),
+        }),
+        assign({
+          acct: ({ directClient }) => directClient.createAccount({ accountKey, onlyReturnExisting: true }),
+        }),
+        assign({
+          dated: ({ directClient, acct }) =>
+            directClient.createOrder({
+              accountKey,
+              accountUrl: acct.url,
+              domains: ["dated.example"],
+              notBefore: "2026-01-01T00:00:00Z",
+              notAfter: "2026-06-01T00:00:00Z",
+            }),
+        }),
+        tap(({ dated }) => assert.equal(dated.order.status, "valid")),
+        assign({
+          preValidResult: ({ directClient, acct }) =>
+            directClient.obtainCertificate({
+              accountKey,
+              accountUrl: acct.url,
+              domains: ["prevalid.example"],
+            }),
+        }),
+        tap(({ preValidResult }) => assert.equal(preValidResult.order.status, "valid")),
+        assign({
+          revokeNoReason: ({ directClient, acct, preValidResult }) =>
+            directClient.revokeCertificate({
+              accountKey,
+              accountUrl: acct.url,
+              certificatePem: preValidResult.certificate,
+            }),
+        }),
+        tap(({ revokeNoReason }) => assert.equal(revokeNoReason.status, 200)),
+        tap(({ revocations }) => assert.equal(revocations[0].reason, undefined)),
+      ]),
     ),
     tap(() =>
       pipe(context, [
@@ -1298,7 +1286,7 @@ test("covers createAccount/createOrder optional fields, pre-valid orders, missin
               accountKey,
               accountUrl: acct.url,
               domains: ["emptyretry.example"],
-              onChallenge: () => {},
+              onChallenge: () => undefined,
             }),
         }),
         tap(({ okWithEmptyRetryAfter }) => assert.equal(okWithEmptyRetryAfter.order.status, "valid")),
@@ -1318,7 +1306,7 @@ test("covers createAccount/createOrder optional fields, pre-valid orders, missin
                 accountKey,
                 accountUrl: acct.url,
                 domains: ["orderfail.example"],
-                onChallenge: () => {},
+                onChallenge: () => undefined,
               }),
             /CA issuance failed/,
           ),
@@ -1334,7 +1322,7 @@ test("covers createAccount/createOrder optional fields, pre-valid orders, missin
                 accountKey,
                 accountUrl: acct.url,
                 domains: ["orderfail2.example"],
-                onChallenge: () => {},
+                onChallenge: () => undefined,
               }),
             /ended with status "invalid"/,
           ),
@@ -1343,7 +1331,7 @@ test("covers createAccount/createOrder optional fields, pre-valid orders, missin
     () =>
       pipe(context, [
         setupClient({ overrideAccountLocation: "http://[::1" }),
-        ({ client, accountKey }) => assert.rejects(() => client.createAccount({ accountKey }), /Invalid Location header/),
+        ({ client, accountKey }) =>
+          assert.rejects(() => client.createAccount({ accountKey }), /Invalid Location header/),
       ]),
-  ])(),
-);
+  ])());

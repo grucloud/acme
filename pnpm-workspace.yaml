@@ -1,0 +1,2 @@
+minimumReleaseAgeExclude:
+  - '@grucloud/eslint-plugin-rubico@0.5.0'
