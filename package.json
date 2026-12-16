@@ -56,7 +56,7 @@
     "rubico": "2.24.0"
   },
   "devDependencies": {
-    "@grucloud/eslint-plugin-rubico": "0.6.0",
+    "@grucloud/eslint-plugin-rubico": "0.7.0",
     "eslint": "^10.17.0"
   }
 }
