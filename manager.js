@@ -7,6 +7,7 @@ import identity from "rubico/x/identity.js";
 import isEmpty from "rubico/x/isEmpty.js";
 import prepend from "rubico/x/prepend.js";
 import { createAcmeClient, LETS_ENCRYPT_STAGING } from "./client.js";
+import { end, writeHead } from "./http.js";
 import { generateAccountKey, generateDomainKey } from "./crypto.js";
 import {
   ensureStateDir,
@@ -58,11 +59,10 @@ const handleChallengeRequest = (challenges) => (req, res) =>
         (token) => challenges.get(token),
         switchCase([
           Boolean,
-          (value) =>
-            pipe(res, [
-              tap(callProp("writeHead", 200, { "Content-Type": "text/plain" })),
-              tap(callProp("end", value)),
-            ]),
+          pipe([
+            tap(() => res.writeHead(200, { "Content-Type": "text/plain" })),
+            end(res),
+          ]),
           () =>
             pipe(res, [
               tap(callProp("writeHead", 404, { "Content-Type": "text/plain" })),
@@ -72,11 +72,9 @@ const handleChallengeRequest = (challenges) => (req, res) =>
       ]),
       pipe([
         prepend(`https://${req.headers.host}`),
-        (location) =>
-          pipe(res, [
-            tap(callProp("writeHead", 301, { Location: location })),
-            tap(callProp("end")),
-          ]),
+        (location) => ({ Location: location }),
+        writeHead(res, 301),
+        callProp("end"),
       ]),
     ]),
   ]);

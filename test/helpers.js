@@ -5,6 +5,7 @@ import rubico from "rubico";
 import callProp from "rubico/x/callProp.js";
 import identity from "rubico/x/identity.js";
 import prepend from "rubico/x/prepend.js";
+import { end, writeHead } from "../http.js";
 
 const { eq, pipe, switchCase, tap } = rubico;
 
@@ -29,10 +30,6 @@ export const createNextNonce =
 
 export const orderPathFromFinalize = callProp("slice", 0, -"/finalize".length);
 
-const writeHeaders = (res, status) => (headers) => pipe(res, [tap(callProp("writeHead", status, headers))]);
-
-export const endResponse = (res) => (payload) => pipe(res, [tap(callProp("end", payload))]);
-
 const encodeJson = switchCase([eq(identity, null), () => "", JSON.stringify]);
 
 export const createSendJson =
@@ -42,10 +39,10 @@ export const createSendJson =
     pipe([
       nextNonce,
       (nonce) => ({ "Content-Type": "application/json", "Replay-Nonce": nonce, ...headers }),
-      writeHeaders(res, status),
+      writeHead(res, status),
       () => body,
       encodeJson,
-      endResponse(res),
+      end(res),
     ])();
 
 export const sendDirectory = ({ res, baseUrl, overrides }) =>
@@ -58,26 +55,26 @@ export const sendDirectory = ({ res, baseUrl, overrides }) =>
       ...overrides,
     }),
     JSON.stringify,
-    tap(() => pipe(res, [callProp("writeHead", 200, { "Content-Type": "application/json" })])),
-    endResponse(res),
+    tap(() => res.writeHead(200, { "Content-Type": "application/json" })),
+    end(res),
   ]);
 
 export const sendNonce = ({ res, nextNonce, override }) =>
   pipe([
     () => override ?? nextNonce(),
     (nonce) => ({ "Replay-Nonce": nonce, "Cache-Control": "no-store" }),
-    writeHeaders(res, 200),
+    writeHead(res, 200),
     () => "",
-    endResponse(res),
+    end(res),
   ])();
 
 export const sendWithNonce = ({ res, nextNonce, status, contentType, body }) =>
   pipe([
     nextNonce,
     (nonce) => ({ "Replay-Nonce": nonce, "Content-Type": contentType }),
-    writeHeaders(res, status),
+    writeHead(res, status),
     () => body,
-    endResponse(res),
+    end(res),
   ])();
 
 export const sendCertificate = ({ res, nextNonce, certificates, url, contentType }) =>

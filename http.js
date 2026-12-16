@@ -14,6 +14,9 @@ const DEFAULT_TIMEOUT_MS = 30000;
 const DEFAULT_MAX_RESPONSE_BYTES = 1048576;
 const MAX_CACHED_NONCES = 32;
 
+export const writeHead = (res, status) => (headers) => res.writeHead(status, headers);
+export const end = (res) => (body) => res.end(body);
+
 const reject = (error) => Promise.reject(error);
 
 const isHttpProtocol = isIn(["http:", "https:"]);

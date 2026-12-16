@@ -13,6 +13,7 @@ import identity from "rubico/x/identity.js";
 import prepend from "rubico/x/prepend.js";
 import size from "rubico/x/size.js";
 import { manageCertificate, startChallengeHttpServer } from "../index.js";
+import { end } from "../http.js";
 import {
   closeHttpServer,
   createNextNonce,
@@ -21,7 +22,6 @@ import {
   sendCertificate,
   sendDirectory,
   sendNonce,
-  endResponse,
   joinIn,
   makeTempDir,
 } from "./helpers.js";
@@ -275,7 +275,7 @@ const listenMock = ({ context, state, nextNonce, handlePost }) =>
                 tap.if(not(get("headersSent")), callProp("writeHead", 500)),
                 () => err,
                 String,
-                endResponse(res),
+                end(res),
               ]),
           ),
         ]),
