@@ -9,6 +9,7 @@ import identity from "rubico/x/identity.js";
 import isEmpty from "rubico/x/isEmpty.js";
 import isIn from "rubico/x/isIn.js";
 import isString from "rubico/x/isString.js";
+import pluck from "rubico/x/pluck.js";
 import prepend from "rubico/x/prepend.js";
 import { der, generateAccountKey, isPlainObject, pemToLeafDerBase64Url } from "./crypto.js";
 
@@ -377,7 +378,7 @@ const verifyJwsSignature = ({ jws, header, publicKey }) =>
   pipe(header.alg, [
     (alg) => VERIFY_SPECS.get(alg),
     switchCase([
-      (spec) => spec.matchesKey(publicKey),
+      callProp("matchesKey", publicKey),
       (spec) =>
         verify(
           spec.hash,
@@ -732,7 +733,7 @@ const handleFinalize = (state) =>
     assign({ spkiDer: pipe([get("payload.csr"), extractSpkiFromCsr]) }),
     assign({
       leafPublicKey: pipe([get("spkiDer"), spkiToPublicKey]),
-      domains: pipe([get("orderEntry.order.identifiers"), map(get("value"))]),
+      domains: pipe([get("orderEntry.order.identifiers"), pluck("value")]),
     }),
     assign({
       certPath: () => `/cert/${(state.certSeq += 1)}`,

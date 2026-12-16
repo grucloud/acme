@@ -71,7 +71,7 @@ export const validateUrl = ({ allowedOrigin, allowInsecureHttp = false } = {}) =
 const headersOf = pipe([get("headers"), Object.fromEntries]);
 
 const cancelReader = tryCatch(
-  (reader) => reader.cancel(),
+  callProp("cancel"),
   () => undefined,
 );
 
