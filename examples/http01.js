@@ -89,7 +89,7 @@ export const issueWebrootCert = ({
         domains: pipe([get("domains"), requireList("domains")]),
         contact: pipe([get("contact"), requireList("contact"), map(toContactUri)]),
         challengeDir: ({ webroot: root }) => resolve(root, ".well-known", "acme-challenge"),
-        outDir: ({ outDir: dir }) => resolve(dir),
+        outDir: pipe([get("outDir"), resolve]),
         accountKey: generateAccountKey,
         domainKey: () => generateDomainKey({ type: "ec", namedCurve: "P-384" }),
         client: () => createAcmeClient({ directoryUrl }),

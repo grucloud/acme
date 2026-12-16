@@ -79,7 +79,7 @@ export const issueDns01Cert = ({
       assign({
         domains: pipe([get("domains"), requireList("domains")]),
         contact: pipe([get("contact"), requireList("contact"), map(toContactUri)]),
-        outDir: ({ outDir: dir }) => resolve(dir),
+        outDir: pipe([get("outDir"), resolve]),
         accountKey: generateAccountKey,
         domainKey: () => generateDomainKey({ type: "ec", namedCurve: "P-384" }),
         client: () => createAcmeClient({ directoryUrl }),

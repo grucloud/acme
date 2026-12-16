@@ -123,7 +123,7 @@ const buildManagedHandle = ({ certPath, domainKey, certificate, httpServer, rene
             tap(() => clearInterval(state.timer)),
             () =>
               setInterval(
-                () => pipe({ onRenew }, [tryCatch(({ onRenew: notify }) => checkAndRenew(notify), onError)]),
+                () => pipe({ onRenew }, [tryCatch(pipe([get("onRenew"), checkAndRenew]), onError)]),
                 checkIntervalMs,
               ),
             tap(callProp("unref")),
