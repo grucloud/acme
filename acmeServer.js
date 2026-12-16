@@ -172,16 +172,15 @@ const formatUtcTime = pipe([
   der.derTag(0x17),
 ]);
 
-const validityDer = (days) =>
-  pipe(days, [
-    (d) => ({ now: Temporal.Now.instant(), days: d }),
-    all({
-      notBefore: get("now"),
-      notAfter: ({ now, days: d }) => now.add({ hours: d * 24 }),
-    }),
-    ({ notBefore, notAfter }) => [formatUtcTime(notBefore), formatUtcTime(notAfter)],
-    der.derSequence,
-  ]);
+const validityDer = pipe([
+  (d) => ({ now: Temporal.Now.instant(), days: d }),
+  all({
+    notBefore: get("now"),
+    notAfter: ({ now, days: d }) => now.add({ hours: d * 24 }),
+  }),
+  ({ notBefore, notAfter }) => [formatUtcTime(notBefore), formatUtcTime(notAfter)],
+  der.derSequence,
+]);
 
 const randomSerialDer = () =>
   pipe(16, [
