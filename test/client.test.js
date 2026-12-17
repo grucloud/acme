@@ -731,10 +731,10 @@ test(
     }),
     tap(({ presented }) => assert.equal(presented.length, 2)),
     tap(({ presented }) =>
-      assert.deepEqual(
-        presented.map((p) => p.domain),
-        ["example.com", "www.example.com"]
-      )
+      assert.deepEqual(pipe(presented, pluck("domain")), [
+        "example.com",
+        "www.example.com",
+      ])
     ),
     tap(({ presented, accountKey }) =>
       presented.forEach((item) =>

@@ -150,7 +150,7 @@ const readStreamLimit = (maxBytes) =>
 
 const readBodyText = (maxBytes = DEFAULT_MAX_RESPONSE_BYTES) =>
   switchCase([
-    pipe(get("body"), get("getReader"), Boolean),
+    pipe(get("body.getReader"), Boolean),
     pipe(get("body"), readStreamLimit(maxBytes)),
     pipe(
       callProp("text"),

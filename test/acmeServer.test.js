@@ -391,7 +391,7 @@ test("createAcmeServer handles account, order, HTTP-01 failure, CSR, POST-as-GET
       pipe(
         [
           [
-            (dir) => dir.newAccount,
+            get("newAccount"),
             (url, nonce) =>
               signJws({
                 payload: {},
@@ -403,7 +403,7 @@ test("createAcmeServer handles account, order, HTTP-01 failure, CSR, POST-as-GET
             400,
           ],
           [
-            (dir) => dir.newOrder,
+            get("newOrder"),
             (url, nonce) =>
               signJws({
                 payload: { identifiers: [{ type: "dns", value: "a.example" }] },
@@ -414,7 +414,7 @@ test("createAcmeServer handles account, order, HTTP-01 failure, CSR, POST-as-GET
             400,
           ],
           [
-            (dir) => dir.newOrder,
+            get("newOrder"),
             (url, nonce) =>
               signJws({
                 payload: { identifiers: [] },
@@ -1028,24 +1028,20 @@ test("createAcmeServer validates JWK/alg compatibility, private JWK fields, orde
     }),
     // Non-object & private JWK rejected in header.jwk
     tap(
-      pipe(
-        get("acme"),
-        get("directoryUrl"),
-        getFreshNonce,
-        ({ newAccount, nonce }) =>
-          checkProblemPost({
-            url: newAccount,
-            body: craftRawJws({
-              header: {
-                alg: "ES384",
-                nonce,
-                url: newAccount,
-                jwk: "not-a-jwk",
-              },
-            }),
-            expectedStatus: 400,
-            expectedType: "urn:ietf:params:acme:error:badPublicKey",
-          })
+      pipe(get("acme.directoryUrl"), getFreshNonce, ({ newAccount, nonce }) =>
+        checkProblemPost({
+          url: newAccount,
+          body: craftRawJws({
+            header: {
+              alg: "ES384",
+              nonce,
+              url: newAccount,
+              jwk: "not-a-jwk",
+            },
+          }),
+          expectedStatus: 400,
+          expectedType: "urn:ietf:params:acme:error:badPublicKey",
+        })
       )
     ),
     tap(({ acme, key }) =>
