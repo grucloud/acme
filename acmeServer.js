@@ -138,7 +138,7 @@ const readTlvLength = ({ buf, offset }) =>
           and([
             gte(identity, 1),
             lte(identity, 4),
-            (numBytes) => offset + 2 + numBytes <= buf.length,
+            lte((numBytes) => offset + 2 + numBytes, buf.length),
           ]),
           (numBytes) => ({
             length: buf.readUIntBE(offset + 2, numBytes),
@@ -154,7 +154,7 @@ const readTlv = (offset) => (buf) =>
   pipe(
     { buf, offset },
     unless(
-      ({ buf: b, offset: o }) => o + 2 <= b.length,
+      lte(({ offset: o }) => o + 2, buf.length),
       failAcme(400, "badCSR", "Truncated DER element in CSR.")
     ),
     assign({ meta: readTlvLength }),
@@ -163,7 +163,7 @@ const readTlv = (offset) => (buf) =>
       end: ({ offset: o, meta }) => o + meta.headerLen + meta.length,
     }),
     unless(
-      ({ buf: b, end }) => end <= b.length,
+      lte(get("end"), buf.length),
       failAcme(400, "badCSR", "DER element exceeds CSR buffer length.")
     ),
     ({ buf: b, offset: o, start, end }) => ({

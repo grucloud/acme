@@ -25,7 +25,7 @@ import {
 } from "../index.js";
 import { closeHttpServer } from "./helpers.js";
 
-const { assign, eq, get, lt, map, pipe, switchCase, tap } = rubico;
+const { assign, eq, get, gt, lt, map, pipe, switchCase, tap } = rubico;
 
 const rawPost = (url) =>
   pipe(switchCase([isString, identity, JSON.stringify]), (serialized) =>
@@ -104,7 +104,7 @@ test("createAcmeServer covers defaults, GET /new-nonce, 404 routes, and unexpect
     createAcmeServer,
     tap((server) => context.after(() => server.close())),
     tap((server) => assert.ok(Number.isInteger(server.port))),
-    tap((server) => assert.ok(server.port > 0)),
+    tap((server) => assert.ok(gt(server.port, 0))),
     tap((server) => assert.ok(server.caCertPem.includes("BEGIN CERTIFICATE"))),
     tap(
       pipe(

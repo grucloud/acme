@@ -34,6 +34,7 @@ const {
   eq,
   get,
   gt,
+  lte,
   map,
   not,
   or,
@@ -67,7 +68,7 @@ const makeSelfSignedCertPem = (days, cn = "managed.example") =>
 const waitForErrors = ({ errors, remaining = 40 }) =>
   pipe(
     errors,
-    unless(or([pipe(size, gt(identity, 0)), () => remaining <= 0]), () =>
+    unless(or([pipe(size, gt(identity, 0)), lte(() => remaining, 0)]), () =>
       pipe(
         () => new Promise((r) => setTimeout(r, 10)),
         () => waitForErrors({ errors, remaining: remaining - 1 })

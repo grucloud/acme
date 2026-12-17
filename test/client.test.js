@@ -39,6 +39,9 @@ const {
   every,
   forEach,
   get,
+  gt,
+  gte,
+  lt,
   map,
   not,
   or,
@@ -200,7 +203,7 @@ const createHandleAuthzPoll =
         pipe(
           tap((entry) => (entry.polls += 1)),
           tap.if(
-            (entry) => entry.polls >= pollsBeforeValid,
+            gte(get("polls"), pollsBeforeValid),
             switchCase([
               eq(get("authz.identifier.value"), failChallengeFor),
               failAuthorization(failChallengeFor),
@@ -252,7 +255,7 @@ const createHandleOrderPoll =
             pipe(
               tap((entry) => (entry.readyPolls += 1)),
               tap.if(
-                (entry) => entry.readyPolls >= 2,
+                gte(get("readyPolls"), 2),
                 (entry) => (entry.order.status = "ready")
               )
             ),
@@ -492,7 +495,7 @@ const createHandleVerifiedPost =
                 },
               }),
             pipe(
-              tap(() => assert.ok(payload.csr.length > 20)),
+              tap(() => assert.ok(gt(payload.csr.length, 20))),
               tap((entry) => (entry.finalized = true)),
               tap((entry) => (entry.order.status = "processing")),
               (entry) => sendJson(res)({ status: 200, body: entry.order })
@@ -951,7 +954,7 @@ test("clamps excessive Retry-After delays to maxRetryDelayMs and times out stall
             }),
         }),
         tap(({ result }) => assert.equal(result.order.status, "valid")),
-        tap(({ start }) => assert.ok(Date.now() - start < 500))
+        tap(({ start }) => assert.ok(lt(Date.now() - start, 500)))
       ),
     () =>
       pipe(
@@ -1118,7 +1121,7 @@ test(
         }),
     }),
     tap(({ result }) => assert.equal(result.order.status, "valid")),
-    tap(({ start }) => assert.ok(Date.now() - start < 500))
+    tap(({ start }) => assert.ok(lt(Date.now() - start, 500)))
   )
 );
 
@@ -1308,7 +1311,7 @@ test(
           directoryUrl,
           fetch: (url, init) =>
             switchCase([
-              () => (runtime.postCount += 1) > 12,
+              gt(() => (runtime.postCount += 1), 12),
               () => Promise.reject(new Error("infinite poll recursion")),
               () => globalThis.fetch(url, init),
             ])(),
