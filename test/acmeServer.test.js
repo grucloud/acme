@@ -10,6 +10,7 @@ import callProp from "rubico/x/callProp.js";
 import append from "rubico/x/append.js";
 import identity from "rubico/x/identity.js";
 import isString from "rubico/x/isString.js";
+import when from "rubico/x/when.js";
 import {
   createAcmeClient,
   createAcmeServer,
@@ -62,7 +63,10 @@ const encodeTlv = (tag, content) =>
       (len) => Buffer.concat([Buffer.from([tag, len]), content]),
       pipe(
         callProp("toString", 16),
-        switchCase([eq((hex) => hex.length % 2, 1), prepend("0"), identity]),
+        when(
+          eq((hex) => hex.length % 2, 1),
+          prepend("0")
+        ),
         (hex) => Buffer.from(hex, "hex"),
         (lenBytes) =>
           Buffer.concat([

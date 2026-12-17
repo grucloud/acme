@@ -12,6 +12,7 @@ import callProp from "rubico/x/callProp.js";
 import identity from "rubico/x/identity.js";
 import prepend from "rubico/x/prepend.js";
 import size from "rubico/x/size.js";
+import unless from "rubico/x/unless.js";
 import when from "rubico/x/when.js";
 import { manageCertificate, startChallengeHttpServer } from "../index.js";
 import { end } from "../http.js";
@@ -66,15 +67,12 @@ const makeSelfSignedCertPem = (days, cn = "managed.example") =>
 const waitForErrors = ({ errors, remaining = 40 }) =>
   pipe(
     errors,
-    switchCase([
-      or([pipe(size, gt(identity, 0)), () => remaining <= 0]),
-      identity,
-      () =>
-        pipe(
-          () => new Promise((r) => setTimeout(r, 10)),
-          () => waitForErrors({ errors, remaining: remaining - 1 })
-        )(),
-    ])
+    unless(or([pipe(size, gt(identity, 0)), () => remaining <= 0]), () =>
+      pipe(
+        () => new Promise((r) => setTimeout(r, 10)),
+        () => waitForErrors({ errors, remaining: remaining - 1 })
+      )()
+    )
   );
 
 const HASH_BY_ALG = { ES384: "sha384", ES512: "sha512", RS256: "sha256" };
@@ -135,14 +133,13 @@ const createVerifySignedPost = ({ state }) =>
       payload: pipe(
         jws,
         get("payload"),
-        switchCase([
+        unless(
           eq(identity, ""),
-          identity,
           pipe(
             (b64) => Buffer.from(b64, "base64url").toString("utf8"),
             JSON.parse
-          ),
-        ])
+          )
+        )
       ),
     })
   );

@@ -120,14 +120,13 @@ const createVerifyRequestJws =
             payload: pipe(
               jws,
               get("payload"),
-              switchCase([
+              unless(
                 eq(identity, ""),
-                identity,
                 pipe(
                   (b64) => Buffer.from(b64, "base64url").toString("utf8"),
                   JSON.parse
-                ),
-              ])
+                )
+              )
             ),
           })
         ),
@@ -547,11 +546,9 @@ const createHandlePost =
               req,
               get("url"),
               (u) => state.badNonceRemaining.indexOf(u),
-              switchCase([
-                not(eq(identity, -1)),
-                (idx) => state.badNonceRemaining.splice(idx, 1),
-                identity,
-              ])
+              unless(eq(identity, -1), (idx) =>
+                state.badNonceRemaining.splice(idx, 1)
+              )
             )
           ),
           tap.if(

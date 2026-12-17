@@ -407,7 +407,7 @@ const sendResult = ({ state, result: { status, headers = {}, body = "" } }) =>
     state,
     status,
     headers: { "Content-Type": "application/json", ...headers },
-    body: pipe(body, switchCase([isString, identity, JSON.stringify])),
+    body: pipe(body, unless(isString, JSON.stringify)),
   });
 
 const sendNewNonce = (state) =>
@@ -527,39 +527,32 @@ const parseAndVerifyJws =
         JSON.parse,
         failAcme(400, "malformed", "Request body is not valid JSON.")
       ),
-      switchCase([
-        isJwsEnvelope,
-        identity,
-        failAcme(400, "malformed", "Invalid JWS body."),
-      ]),
+      unless(isJwsEnvelope, failAcme(400, "malformed", "Invalid JWS body.")),
       (jws) => ({ jws, requestUrl }),
       assign({ header: pipe(get("jws"), decodeProtectedHeader) }),
-      switchCase([
+      unless(
         and([
           pipe(get("header.nonce"), isString),
           ({ header }) => state.nonces.delete(header.nonce),
         ]),
-        identity,
-        failAcme(400, "badNonce", "Invalid or expired Replay-Nonce."),
-      ]),
-      switchCase([
+        failAcme(400, "badNonce", "Invalid or expired Replay-Nonce.")
+      ),
+      unless(
         eq(get("header.url"), requestUrl),
-        identity,
         failAcme(
           400,
           "unauthorized",
           "JWS header url does not match request URL."
-        ),
-      ]),
-      switchCase([
+        )
+      ),
+      unless(
         pipe(get("header.alg"), isIn(SUPPORTED_ALGS)),
-        identity,
         failAcme(
           400,
           "badSignatureAlgorithm",
           "Unsupported JWS signature algorithm."
-        ),
-      ]),
+        )
+      ),
       verifyJwsKey(state),
       tap(verifyJwsSignature),
       assign({ payload: pipe(get("jws"), decodeJwsPayload) }),
@@ -697,20 +690,18 @@ const isValidIdentifier = and([
 const handleNewOrder = (state) =>
   pipe(
     requireKidAccount,
-    switchCase([
+    unless(
       pipe(get("payload.identifiers"), and([Array.isArray, not(isEmpty)])),
-      identity,
-      failAcme(400, "malformed", "Order requires non-empty identifiers array."),
-    ]),
-    switchCase([
+      failAcme(400, "malformed", "Order requires non-empty identifiers array.")
+    ),
+    unless(
       pipe(get("payload.identifiers"), every(isValidIdentifier)),
-      identity,
       failAcme(
         400,
         "unsupportedIdentifier",
         "Order identifiers must be non-empty DNS names."
-      ),
-    ]),
+      )
+    ),
     ({ payload, account }) =>
       pipe(
         state,
@@ -908,7 +899,7 @@ const handleChallenge = (state) =>
       challengeEntry: pipe(get("pathname"), (p) => state.challenges.get(p)),
     }),
     requireAccountOwner("challengeEntry.accountUrl"),
-    switchCase([
+    when(
       eq(get("challengeEntry.challenge.status"), "pending"),
       pipe(
         assign({
@@ -933,9 +924,8 @@ const handleChallenge = (state) =>
               result,
             }),
         })
-      ),
-      identity,
-    ]),
+      )
+    ),
     pipe(get("challengeEntry.challenge"), serializeChallenge, (body) => ({
       status: 200,
       body,
@@ -950,11 +940,10 @@ const handleFinalize = (state) =>
     assign({ orderPath: pipe(get("pathname"), finalizeOrderPath) }),
     assign({ orderEntry: pipe(get("orderPath"), (p) => state.orders.get(p)) }),
     requireAccountOwner("orderEntry.accountUrl"),
-    switchCase([
+    unless(
       eq(get("orderEntry.order.status"), "ready"),
-      identity,
-      failAcme(403, "orderNotReady", "Order is not ready for finalization."),
-    ]),
+      failAcme(403, "orderNotReady", "Order is not ready for finalization.")
+    ),
     assign({ spkiDer: pipe(get("payload.csr"), extractSpkiFromCsr) }),
     assign({
       leafPublicKey: pipe(get("spkiDer"), spkiToPublicKey),
@@ -1023,7 +1012,7 @@ const handleRevokeCert = (state) =>
       get("certRecord.revoked"),
       failAcme(400, "alreadyRevoked", "Certificate has already been revoked.")
     ),
-    switchCase([
+    unless(
       or([
         and([
           get("account"),
@@ -1032,13 +1021,12 @@ const handleRevokeCert = (state) =>
         (ctx) =>
           pipe(ctx, eq(get("certRecord.publicKeyThumbprint"), ctx.thumbprint)),
       ]),
-      identity,
       failAcme(
         403,
         "unauthorized",
         "JWK does not match certificate public key."
-      ),
-    ]),
+      )
+    ),
     tap(
       pipe(
         get("certRecord"),

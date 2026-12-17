@@ -154,16 +154,15 @@ const readBodyText = (maxBytes = DEFAULT_MAX_RESPONSE_BYTES) =>
     pipe(get("body"), readStreamLimit(maxBytes)),
     pipe(
       callProp("text"),
-      switchCase([
+      when(
         pipe((txt) => Buffer.byteLength(txt, "utf8"), gt(identity, maxBytes)),
         () =>
           reject(
             new Error(
               `ACME response body exceeds maximum size of ${maxBytes} bytes.`
             )
-          ),
-        identity,
-      ])
+          )
+      )
     ),
   ]);
 
@@ -312,16 +311,13 @@ const makeFetchFreshNonce =
         pipe(
           headersOf,
           get("replay-nonce", ""),
-          switchCase([
-            isBase64UrlToken,
-            identity,
-            () =>
-              reject(
-                new Error(
-                  "ACME server returned a missing or malformed Replay-Nonce header."
-                )
-              ),
-          ])
+          unless(isBase64UrlToken, () =>
+            reject(
+              new Error(
+                "ACME server returned a missing or malformed Replay-Nonce header."
+              )
+            )
+          )
         ),
         (response) =>
           reject(new Error(`Failed to fetch ACME nonce (${response.status})`)),
@@ -349,14 +345,11 @@ const runSignedPost =
     pipe(
       url,
       requireOrigin(cfg.effectiveOrigin),
-      switchCase([
-        or([() => useJwk, () => Boolean(accountUrl)]),
-        identity,
-        () =>
-          reject(
-            new Error("accountUrl is required for authenticated ACME requests.")
-          ),
-      ]),
+      unless(or([() => useJwk, () => Boolean(accountUrl)]), () =>
+        reject(
+          new Error("accountUrl is required for authenticated ACME requests.")
+        )
+      ),
       tap(
         when(
           () => Boolean(accountUrl),

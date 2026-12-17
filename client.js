@@ -7,6 +7,7 @@ import isEmpty from "rubico/x/isEmpty.js";
 import isIn from "rubico/x/isIn.js";
 import isString from "rubico/x/isString.js";
 import unless from "rubico/x/unless.js";
+import when from "rubico/x/when.js";
 import {
   createCsr,
   dns01Value,
@@ -224,11 +225,10 @@ const buildClient =
           }) =>
             pipe(
               { contact, termsOfServiceAgreed },
-              switchCase([
+              when(
                 () => Boolean(onlyReturnExisting),
-                assign({ onlyReturnExisting: () => true }),
-                identity,
-              ]),
+                assign({ onlyReturnExisting: () => true })
+              ),
               (payload) => ({
                 url: directory.newAccount,
                 accountKey,
@@ -251,16 +251,14 @@ const buildClient =
               normalizeDomains,
               map((value) => ({ type: "dns", value })),
               (identifiers) => ({ identifiers }),
-              switchCase([
+              when(
                 () => Boolean(notBefore),
-                assign({ notBefore: () => notBefore }),
-                identity,
-              ]),
-              switchCase([
+                assign({ notBefore: () => notBefore })
+              ),
+              when(
                 () => Boolean(notAfter),
-                assign({ notAfter: () => notAfter }),
-                identity,
-              ]),
+                assign({ notAfter: () => notAfter })
+              ),
               (payload) => ({
                 url: directory.newOrder,
                 accountKey,
@@ -323,41 +321,36 @@ const buildClient =
               },
               signedPost,
               get("body"),
-              switchCase([
-                isPemCertificate,
-                identity,
-                () =>
-                  reject(
-                    new Error(
-                      "ACME server did not return a valid PEM certificate."
-                    )
-                  ),
-              ])
+              unless(isPemCertificate, () =>
+                reject(
+                  new Error(
+                    "ACME server did not return a valid PEM certificate."
+                  )
+                )
+              )
             ),
         revokeCertificate:
           ({ signedPost }) =>
           ({ accountKey, accountUrl, certificatePem, reason }) =>
             pipe(
               Promise.resolve({ certificatePem, reason }),
-              switchCase([
+              unless(
                 pipe(get("reason"), isValidRevocationReason),
-                identity,
                 ({ reason: bad }) =>
                   reject(
                     new Error(`Invalid RFC 5280 revocation reason: ${bad}`)
-                  ),
-              ]),
+                  )
+              ),
               assign({
                 certificate: pipe(get("certificatePem"), pemToLeafDerBase64Url),
               }),
               assign({
                 payload: pipe(
                   pick(["certificate"]),
-                  switchCase([
+                  when(
                     () => pipe(reason, not(eq(identity, undefined))),
-                    assign({ reason: () => reason }),
-                    identity,
-                  ])
+                    assign({ reason: () => reason })
+                  )
                 ),
               }),
               ({ payload }) => ({
@@ -578,16 +571,13 @@ const buildClient =
                 validOrder: ({ createdOrder, finalized }) =>
                   pipe(
                     finalized,
-                    switchCase([
-                      eq(get("status"), "valid"),
-                      identity,
-                      () =>
-                        pollOrder({
-                          accountKey,
-                          accountUrl,
-                          orderUrl: createdOrder.url,
-                        }),
-                    ])
+                    unless(eq(get("status"), "valid"), () =>
+                      pollOrder({
+                        accountKey,
+                        accountUrl,
+                        orderUrl: createdOrder.url,
+                      })
+                    )
                   ),
               }),
               unless(get("validOrder.certificate"), () =>
@@ -652,14 +642,9 @@ export const createAcmeClient = ({
         allowInsecureHttp,
       })
     ),
-    switchCase([
-      and([isPlainObject, pipe(get("newNonce"), originOf, Boolean)]),
-      identity,
-      () =>
-        reject(
-          new Error("Invalid ACME directory: missing valid newNonce URL.")
-        ),
-    ]),
+    unless(and([isPlainObject, pipe(get("newNonce"), originOf, Boolean)]), () =>
+      reject(new Error("Invalid ACME directory: missing valid newNonce URL."))
+    ),
     all({
       resolvedDirectory: identity,
       allowedOrigin: switchCase([
