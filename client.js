@@ -39,6 +39,7 @@ const {
   or,
   pick,
   pipe,
+  set,
   switchCase,
   tap,
   tryCatch,
@@ -227,7 +228,7 @@ const buildClient =
               { contact, termsOfServiceAgreed },
               when(
                 () => Boolean(onlyReturnExisting),
-                assign({ onlyReturnExisting: () => true })
+                set("onlyReturnExisting", true)
               ),
               (payload) => ({
                 url: directory.newAccount,

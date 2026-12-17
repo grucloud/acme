@@ -41,6 +41,7 @@ const {
   or,
   pick,
   pipe,
+  set,
   some,
   switchCase,
   tap,
@@ -811,7 +812,7 @@ const setOrderStatus =
     pipe(
       orderPath,
       (p) => state.orders.get(p),
-      assign({ order: pipe(get("order"), assign({ status: () => status })) }),
+      set("order.status", () => status),
       tap((updated) => state.orders.set(orderPath, updated))
     );
 
@@ -820,10 +821,7 @@ const updateOrderAfterChallenge = (state) =>
     assign({
       updatedChallenge: switchCase([
         get("result.ok"),
-        pipe(
-          get("challengeEntry.challenge"),
-          assign({ status: () => "valid" })
-        ),
+        pipe(get("challengeEntry.challenge"), set("status", "valid")),
         ({ challengeEntry, result }) =>
           pipe(
             challengeEntry,
@@ -1030,7 +1028,7 @@ const handleRevokeCert = (state) =>
     tap(
       pipe(
         get("certRecord"),
-        assign({ revoked: () => true }),
+        set("revoked", true),
         tap((record) => state.certsByUrl.set(record.certPath, record)),
         tap((record) => state.certsByDer.set(record.leafDerB64, record))
       )
