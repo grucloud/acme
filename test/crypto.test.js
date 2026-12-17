@@ -9,6 +9,7 @@ import {
 import { test } from "node:test";
 import rubico from "rubico";
 import callProp from "rubico/x/callProp.js";
+import keys from "rubico/x/keys.js";
 import {
   createCsr,
   dns01Value,
@@ -73,9 +74,7 @@ test("publicJwkOf exports canonical RFC 7638 keys for EC and RSA", () =>
       pipe(
         generateAccountKey,
         publicJwkOf,
-        tap((ecJwk) =>
-          assert.deepEqual(Object.keys(ecJwk), ["crv", "kty", "x", "y"])
-        ),
+        tap((ecJwk) => assert.deepEqual(keys(ecJwk), ["crv", "kty", "x", "y"])),
         tap((ecJwk) => assert.equal(ecJwk.kty, "EC")),
         tap((ecJwk) => assert.equal(ecJwk.crv, "P-384"))
       )()
@@ -85,9 +84,7 @@ test("publicJwkOf exports canonical RFC 7638 keys for EC and RSA", () =>
         { type: "rsa", modulusLength: 3072 },
         generateDomainKey,
         publicJwkOf,
-        tap((rsaJwk) =>
-          assert.deepEqual(Object.keys(rsaJwk), ["e", "kty", "n"])
-        ),
+        tap((rsaJwk) => assert.deepEqual(keys(rsaJwk), ["e", "kty", "n"])),
         tap((rsaJwk) => assert.equal(rsaJwk.kty, "RSA"))
       )
     )
