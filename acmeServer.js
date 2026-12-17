@@ -343,17 +343,17 @@ const signCertificatePem = ({
 }) =>
   pipe(
     randomSerialDer,
-    (serial) =>
-      der.derSequence([
-        DER_VERSION_V3,
-        serial,
-        DER_ECDSA_SHA384_ALG,
-        issuer,
-        validityDer(validityDays),
-        subject,
-        spkiDer,
-        extensions,
-      ]),
+    (serial) => [
+      DER_VERSION_V3,
+      serial,
+      DER_ECDSA_SHA384_ALG,
+      issuer,
+      validityDer(validityDays),
+      subject,
+      spkiDer,
+      extensions,
+    ],
+    der.derSequence,
     (tbs) => [
       tbs,
       DER_ECDSA_SHA384_ALG,

@@ -68,12 +68,12 @@ const encodeTlv = (tag, content) =>
           prepend("0")
         ),
         (hex) => Buffer.from(hex, "hex"),
-        (lenBytes) =>
-          Buffer.concat([
-            Buffer.from([tag, 0x80 | lenBytes.length]),
-            lenBytes,
-            content,
-          ])
+        (lenBytes) => [
+          Buffer.from([tag, 0x80 | lenBytes.length]),
+          lenBytes,
+          content,
+        ],
+        Buffer.concat
       ),
     ])
   );
@@ -496,12 +496,12 @@ test("createAcmeServer handles account, order, HTTP-01 failure, CSR, POST-as-GET
     ),
     tap(({ client, key, created, authz }) =>
       pipe(
-        () =>
-          client.triggerChallenge({
-            accountKey: key,
-            accountUrl: created.url,
-            challengeUrl: authz.challenges[0].url,
-          }),
+        () => ({
+          accountKey: key,
+          accountUrl: created.url,
+          challengeUrl: authz.challenges[0].url,
+        }),
+        client.triggerChallenge,
         tap((failed) => assert.equal(failed.status, "invalid")),
         tap((failed) =>
           assert.match(failed.error.detail, /Wrong HTTP-01 response body/)
@@ -572,12 +572,12 @@ test("createAcmeServer handles account, order, HTTP-01 failure, CSR, POST-as-GET
         ),
         tap(({ multiClient, multiAcct, a1 }) =>
           pipe(
-            () =>
-              multiClient.triggerChallenge({
-                accountKey: key,
-                accountUrl: multiAcct.url,
-                challengeUrl: a1.challenges[0].url,
-              }),
+            () => ({
+              accountKey: key,
+              accountUrl: multiAcct.url,
+              challengeUrl: a1.challenges[0].url,
+            }),
+            multiClient.triggerChallenge,
             (res) => assert.equal(res.status, "valid")
           )()
         ),
@@ -586,12 +586,12 @@ test("createAcmeServer handles account, order, HTTP-01 failure, CSR, POST-as-GET
         ),
         tap(({ multiClient, multiAcct, a2 }) =>
           pipe(
-            () =>
-              multiClient.triggerChallenge({
-                accountKey: key,
-                accountUrl: multiAcct.url,
-                challengeUrl: a2.challenges[0].url,
-              }),
+            () => ({
+              accountKey: key,
+              accountUrl: multiAcct.url,
+              challengeUrl: a2.challenges[0].url,
+            }),
+            multiClient.triggerChallenge,
             tap((res) => assert.equal(res.status, "invalid")),
             tap((res) =>
               assert.match(res.error.detail, /HTTP-01 request failed/)
@@ -603,24 +603,24 @@ test("createAcmeServer handles account, order, HTTP-01 failure, CSR, POST-as-GET
     tap(({ modeRef }) => (modeRef.mode = "500")),
     tap(({ client, key, created }) =>
       pipe(
-        () =>
-          client.createOrder({
-            accountKey: key,
-            accountUrl: created.url,
-            domains: ["status500.example"],
-          }),
-        ({ order }) =>
-          client.getAuthorization({
-            accountKey: key,
-            accountUrl: created.url,
-            authzUrl: order.authorizations[0],
-          }),
-        (authz500) =>
-          client.triggerChallenge({
-            accountKey: key,
-            accountUrl: created.url,
-            challengeUrl: authz500.challenges[0].url,
-          }),
+        () => ({
+          accountKey: key,
+          accountUrl: created.url,
+          domains: ["status500.example"],
+        }),
+        client.createOrder,
+        ({ order }) => ({
+          accountKey: key,
+          accountUrl: created.url,
+          authzUrl: order.authorizations[0],
+        }),
+        client.getAuthorization,
+        (authz500) => ({
+          accountKey: key,
+          accountUrl: created.url,
+          challengeUrl: authz500.challenges[0].url,
+        }),
+        client.triggerChallenge,
         tap((res) => assert.equal(res.status, "invalid")),
         tap((res) => assert.match(res.error.detail, /HTTP 500/))
       )()
@@ -683,12 +683,12 @@ test("createAcmeServer handles account, order, HTTP-01 failure, CSR, POST-as-GET
         ),
         tap(({ readyClient, readyAcct, readyAuthz }) =>
           pipe(
-            () =>
-              readyClient.triggerChallenge({
-                accountKey: key,
-                accountUrl: readyAcct.url,
-                challengeUrl: readyAuthz.challenges[0].url,
-              }),
+            () => ({
+              accountKey: key,
+              accountUrl: readyAcct.url,
+              challengeUrl: readyAuthz.challenges[0].url,
+            }),
+            readyClient.triggerChallenge,
             (res) => assert.equal(res.status, "valid")
           )()
         ),
@@ -908,12 +908,12 @@ test("createAcmeServer enforces account ownership across orders, authzs, challen
     ),
     tap(({ client, keyA, acctA, authzA }) =>
       pipe(
-        () =>
-          client.triggerChallenge({
-            accountKey: keyA,
-            accountUrl: acctA.url,
-            challengeUrl: authzA.challenges[0].url,
-          }),
+        () => ({
+          accountKey: keyA,
+          accountUrl: acctA.url,
+          challengeUrl: authzA.challenges[0].url,
+        }),
+        client.triggerChallenge,
         (res) => assert.equal(res.status, "valid")
       )()
     ),
@@ -923,12 +923,12 @@ test("createAcmeServer enforces account ownership across orders, authzs, challen
     ),
     tap(({ client, keyA, acctA, authzA }) =>
       pipe(
-        () =>
-          client.triggerChallenge({
-            accountKey: keyA,
-            accountUrl: acctA.url,
-            challengeUrl: authzA.challenges[0].url,
-          }),
+        () => ({
+          accountKey: keyA,
+          accountUrl: acctA.url,
+          challengeUrl: authzA.challenges[0].url,
+        }),
+        client.triggerChallenge,
         (res) => assert.equal(res.status, "valid")
       )()
     ),
@@ -1199,12 +1199,12 @@ test("createAcmeServer validates JWK/alg compatibility, private JWK fields, orde
     }),
     tap(({ client, key, acct, authz, requestedUrls }) =>
       pipe(
-        () =>
-          client.triggerChallenge({
-            accountKey: key,
-            accountUrl: acct.url,
-            challengeUrl: authz.challenges[0].url,
-          }),
+        () => ({
+          accountKey: key,
+          accountUrl: acct.url,
+          challengeUrl: authz.challenges[0].url,
+        }),
+        client.triggerChallenge,
         () =>
           assert.ok(
             requestedUrls[0].startsWith(

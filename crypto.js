@@ -275,7 +275,7 @@ const keySpecOf = pipe(
 
 const jwsSignKey = switchCase([
   get("spec.isEc"),
-  ({ key }) => ({ key, dsaEncoding: "ieee-p1363" }),
+  all({ key: get("key"), dsaEncoding: "ieee-p1363" }),
   get("key"),
 ]);
 
