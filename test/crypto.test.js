@@ -80,7 +80,7 @@ test("jwkThumbprint, keyAuthorization, and dns01Value compute RFC 8555 values", 
     assign({
       dns: ({ accountKey }) => dns01Value({ token: "abc-123", accountKey }),
     }),
-    tap(({ accountKey, dns, authz }) => assert.equal(dns, createHash("sha256").update(authz).digest("base64url"))),
+    tap(({ dns, authz }) => assert.equal(dns, createHash("sha256").update(authz).digest("base64url"))),
   ])());
 
 test("signJws produces valid ES384, RS256, and POST-as-GET signatures", () =>

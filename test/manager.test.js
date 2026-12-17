@@ -395,7 +395,7 @@ test("manageCertificate issues, serves HTTP-01 challenges, reuses, renews, and s
     tap(({ runtime, managed }) => (runtime.challengePort = managed.httpServer.address().port)),
     tap(({ managed }) => assert.match(managed.key, /^-----BEGIN PRIVATE KEY-----/)),
     tap(({ managed }) => assert.match(managed.cert, /^-----BEGIN CERTIFICATE-----/)),
-    tap(({ managed, acme }) =>
+    tap(({ acme }) =>
       assert.deepEqual([...acme.accounts.values()][0].contact, [
         "mailto:ops@managed.example",
         "mailto:sec@managed.example",

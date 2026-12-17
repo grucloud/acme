@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { createServer as createHttpServer } from "node:http";
 import { text } from "node:stream/consumers";
 import rubico from "rubico";
+import first from "rubico/x/first.js";
 import append from "rubico/x/append.js";
 import callProp from "rubico/x/callProp.js";
 import identity from "rubico/x/identity.js";
@@ -220,7 +221,7 @@ const caExtensions = () =>
   ]);
 
 const leafSubjectForDomains = pipe([
-  get(0),
+  first,
   switchCase([
     and([isString, pipe([(d) => Buffer.byteLength(d, "utf8"), lte(identity, MAX_CN_BYTES)])]),
     nameForCn,

@@ -6,6 +6,7 @@ import { createServer as createHttpsServer } from "node:https";
 import { test } from "node:test";
 import { connect as connectTls } from "node:tls";
 import rubico from "rubico";
+import first from "rubico/x/first.js";
 import append from "rubico/x/append.js";
 import callProp from "rubico/x/callProp.js";
 import {
@@ -110,7 +111,7 @@ test("integration: issues, serves TLS, verifies X.509 chain, and revokes (kid & 
         tap((res) => assert.match(res.certificate, /^-----BEGIN CERTIFICATE-----/)),
         get("certificate"),
         callProp("split", "-----END CERTIFICATE-----"),
-        get(0),
+        first,
         append("-----END CERTIFICATE-----\n"),
         (leafPem) => new X509Certificate(leafPem),
         tap((leafCert) =>

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
 import { domainToASCII } from "node:url";
 import rubico from "rubico";
+import first from "rubico/x/first.js";
 import callProp from "rubico/x/callProp.js";
 import identity from "rubico/x/identity.js";
 import isEmpty from "rubico/x/isEmpty.js";
@@ -403,7 +404,7 @@ export const pemToLeafDerBase64Url = pipe([
     "Invalid PEM certificate.",
   ),
   callProp("split", "-----END CERTIFICATE-----"),
-  get(0),
+  first,
   callProp("split", "\n"),
   map(callProp("trim")),
   callProp("join", ""),

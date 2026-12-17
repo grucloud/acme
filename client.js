@@ -419,7 +419,6 @@ const buildClient = ({
       assign({
         obtainCertificate: ({
           createOrder,
-          getAuthorizations,
           fetchAuthz,
           solveAuthorization,
           pollOrderReady,
