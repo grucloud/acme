@@ -8,6 +8,7 @@ import {
 import { domainToASCII } from "node:url";
 import rubico from "rubico";
 import first from "rubico/x/first.js";
+import append from "rubico/x/append.js";
 import callProp from "rubico/x/callProp.js";
 import identity from "rubico/x/identity.js";
 import isEmpty from "rubico/x/isEmpty.js";
@@ -137,11 +138,7 @@ export const validateNonce = assertCond(
 
 // Computes keyAuthorization = token + "." + thumbprint (RFC 8555 §8.1)
 export const keyAuthorization = ({ token, accountKey }) =>
-  pipe(
-    token,
-    validateToken,
-    (validToken) => `${validToken}.${jwkThumbprint(accountKey)}`
-  );
+  pipe(token, validateToken, append(`.${jwkThumbprint(accountKey)}`));
 
 // Computes the TXT record value for dns-01 challenges (RFC 8555 §8.4)
 export const dns01Value = pipe(keyAuthorization, sha256Base64Url);
