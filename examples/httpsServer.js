@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import rubico from "rubico";
 import callProp from "rubico/x/callProp.js";
 import identity from "rubico/x/identity.js";
+import unless from "rubico/x/unless.js";
 import { LETS_ENCRYPT_STAGING, manageCertificate } from "../index.js";
 
 const {
@@ -24,7 +25,7 @@ const {
 const joinIn = (name) => (dir) => join(dir, name);
 
 const parseList = pipe(
-  switchCase([Boolean, identity, () => ""]),
+  unless(Boolean, () => ""),
   callProp("split", ","),
   map(callProp("trim")),
   filter(Boolean)

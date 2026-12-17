@@ -12,6 +12,8 @@ import find from "rubico/x/find.js";
 import identity from "rubico/x/identity.js";
 import isFunction from "rubico/x/isFunction.js";
 import prepend from "rubico/x/prepend.js";
+import unless from "rubico/x/unless.js";
+import when from "rubico/x/when.js";
 import {
   createAcmeClient,
   dns01Value,
@@ -135,7 +137,7 @@ const createVerifyRequestJws =
 const createPollHeaders = ({ retryAfterHeader = "0" }) =>
   pipe(
     () => retryAfterHeader,
-    switchCase([isFunction, (value) => value(), identity]),
+    when(isFunction, (value) => value()),
     switchCase([
       eq(identity, ""),
       () => ({}),
@@ -427,7 +429,7 @@ const createHandleVerifiedPost =
             }),
           }),
           tap(({ id }) =>
-            switchCase([
+            when(
               () => immediateValidOrder,
               () =>
                 state.certificates.set(
@@ -435,9 +437,8 @@ const createHandleVerifiedPost =
                   `-----BEGIN CERTIFICATE-----\n${Buffer.from(
                     "pre-valid-cert"
                   ).toString("base64")}\n-----END CERTIFICATE-----\n`
-                ),
-              identity,
-            ])()
+                )
+            )()
           ),
           tap(({ id, orderUrl, order }) =>
             state.orders.set(orderUrl, {
@@ -594,16 +595,15 @@ const listenMock = ({
             () =>
               setTimeout(
                 () =>
-                  switchCase([
-                    not(() => res.writableEnded),
+                  unless(
+                    () => res.writableEnded,
                     () =>
                       sendJson(res)({
                         status: 200,
                         body: { status: "valid" },
                         headers: { Location: `${state.baseUrl}/acct/stalled` },
-                      }),
-                    identity,
-                  ])(),
+                      })
+                  )(),
                 200
               ).unref(),
             () => redirectOn.includes(req.url),

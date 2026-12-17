@@ -12,6 +12,7 @@ import callProp from "rubico/x/callProp.js";
 import identity from "rubico/x/identity.js";
 import prepend from "rubico/x/prepend.js";
 import size from "rubico/x/size.js";
+import when from "rubico/x/when.js";
 import { manageCertificate, startChallengeHttpServer } from "../index.js";
 import { end } from "../http.js";
 import {
@@ -269,7 +270,7 @@ const createHandlePost =
                     entry,
                     get("authz.challenges.0"),
                     tap((challenge) =>
-                      switchCase([
+                      when(
                         () => Boolean(verifyChallengeHttp),
                         () =>
                           pipe(
@@ -281,9 +282,8 @@ const createHandlePost =
                                 token: challenge.token,
                                 served,
                               })
-                          ),
-                        identity,
-                      ])()
+                          )
+                      )()
                     ),
                     tap(() => (entry.authz.status = "valid")),
                     tap((challenge) => (challenge.status = "valid")),

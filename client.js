@@ -6,6 +6,7 @@ import identity from "rubico/x/identity.js";
 import isEmpty from "rubico/x/isEmpty.js";
 import isIn from "rubico/x/isIn.js";
 import isString from "rubico/x/isString.js";
+import unless from "rubico/x/unless.js";
 import {
   createCsr,
   dns01Value,
@@ -128,11 +129,9 @@ const retryDelayMs = ({ defaultMs, maxMs }) =>
 
 const resolveLocation = ({ baseUrl, allowedOrigin, allowInsecureHttp }) =>
   pipe(
-    switchCase([
-      get("headers.location"),
-      identity,
-      () => reject(new Error("ACME server did not return a Location header.")),
-    ]),
+    unless(get("headers.location"), () =>
+      reject(new Error("ACME server did not return a Location header."))
+    ),
     assign({
       resolvedUrl: pipe(
         get("headers.location"),
@@ -591,16 +590,11 @@ const buildClient =
                     ])
                   ),
               }),
-              switchCase([
-                get("validOrder.certificate"),
-                identity,
-                () =>
-                  reject(
-                    new Error(
-                      "ACME order is valid but missing certificate URL."
-                    )
-                  ),
-              ]),
+              unless(get("validOrder.certificate"), () =>
+                reject(
+                  new Error("ACME order is valid but missing certificate URL.")
+                )
+              ),
               assign({
                 certificate: ({ validOrder }) =>
                   downloadCertificate({
@@ -649,18 +643,15 @@ export const createAcmeClient = ({
 } = {}) =>
   pipe(
     Promise.resolve(directory),
-    switchCase([
-      Boolean,
-      identity,
-      () =>
-        fetchDirectory({
-          directoryUrl,
-          fetch,
-          timeoutMs,
-          maxResponseBytes,
-          allowInsecureHttp,
-        }),
-    ]),
+    unless(Boolean, () =>
+      fetchDirectory({
+        directoryUrl,
+        fetch,
+        timeoutMs,
+        maxResponseBytes,
+        allowInsecureHttp,
+      })
+    ),
     switchCase([
       and([isPlainObject, pipe(get("newNonce"), originOf, Boolean)]),
       identity,

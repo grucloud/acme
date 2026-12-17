@@ -6,6 +6,7 @@ import callProp from "rubico/x/callProp.js";
 import identity from "rubico/x/identity.js";
 import isEmpty from "rubico/x/isEmpty.js";
 import prepend from "rubico/x/prepend.js";
+import unless from "rubico/x/unless.js";
 import { createAcmeClient, LETS_ENCRYPT_STAGING } from "./client.js";
 import { end, writeHead } from "./http.js";
 import { generateAccountKey, generateDomainKey } from "./crypto.js";
@@ -28,11 +29,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const reject = (error) => Promise.reject(error);
 const joinIn = (name) => (dir) => join(dir, name);
 
-const toContactUri = switchCase([
-  callProp("includes", ":"),
-  identity,
-  prepend("mailto:"),
-]);
+const toContactUri = unless(callProp("includes", ":"), prepend("mailto:"));
 
 const validateList = (name) =>
   switchCase([

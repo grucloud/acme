@@ -18,6 +18,8 @@ import isIn from "rubico/x/isIn.js";
 import isString from "rubico/x/isString.js";
 import pluck from "rubico/x/pluck.js";
 import prepend from "rubico/x/prepend.js";
+import unless from "rubico/x/unless.js";
+import when from "rubico/x/when.js";
 import {
   der,
   generateAccountKey,
@@ -150,21 +152,19 @@ const readTlvLength = ({ buf, offset }) =>
 const readTlv = (offset) => (buf) =>
   pipe(
     { buf, offset },
-    switchCase([
+    unless(
       ({ buf: b, offset: o }) => o + 2 <= b.length,
-      identity,
-      failAcme(400, "badCSR", "Truncated DER element in CSR."),
-    ]),
+      failAcme(400, "badCSR", "Truncated DER element in CSR.")
+    ),
     assign({ meta: readTlvLength }),
     assign({
       start: ({ offset: o, meta }) => o + meta.headerLen,
       end: ({ offset: o, meta }) => o + meta.headerLen + meta.length,
     }),
-    switchCase([
+    unless(
       ({ buf: b, end }) => end <= b.length,
-      identity,
-      failAcme(400, "badCSR", "DER element exceeds CSR buffer length."),
-    ]),
+      failAcme(400, "badCSR", "DER element exceeds CSR buffer length.")
+    ),
     ({ buf: b, offset: o, start, end }) => ({
       tag: b[o],
       raw: b.subarray(o, end),
@@ -198,11 +198,7 @@ const thumbprintOf = pipe(canonicalJwkOf, JSON.stringify, (json) =>
 );
 
 const extractSpkiFromCsr = pipe(
-  switchCase([
-    isString,
-    identity,
-    failAcme(400, "badCSR", "Missing CSR string."),
-  ]),
+  unless(isString, failAcme(400, "badCSR", "Missing CSR string.")),
   (csrB64) => Buffer.from(csrB64, "base64url"),
   readTlv(0),
   assertTag(0x30),
@@ -276,11 +272,10 @@ const derExtension = ({ oid, critical = false, value }) =>
     oid,
     der.derOid,
     (encodedOid) => [encodedOid],
-    switchCase([
+    when(
       () => critical,
-      (items) => [...items, DER_BOOL_TRUE],
-      identity,
-    ]),
+      (items) => [...items, DER_BOOL_TRUE]
+    ),
     (items) => [...items, der.derOctetString(value)],
     der.derSequence
   );
@@ -476,11 +471,10 @@ const verifyJwsKey = (state) =>
         account: pipe(
           get("header.kid"),
           (kid) => state.accountsByUrl.get(kid),
-          switchCase([
+          unless(
             Boolean,
-            identity,
-            failAcme(400, "accountDoesNotExist", "Account not found."),
-          ])
+            failAcme(400, "accountDoesNotExist", "Account not found.")
+          )
         ),
       }),
       assign({
@@ -521,11 +515,7 @@ const verifyJwsSignature = ({ jws, header, publicKey }) =>
         "JWS key does not match signature algorithm."
       ),
     ]),
-    switchCase([
-      Boolean,
-      identity,
-      failAcme(400, "malformed", "Invalid JWS signature."),
-    ])
+    unless(Boolean, failAcme(400, "malformed", "Invalid JWS signature."))
   );
 
 const parseAndVerifyJws =
@@ -588,18 +578,16 @@ const directoryBodyOf = pipe(
   })
 );
 
-const requireKidAccount = switchCase([
+const requireKidAccount = unless(
   get("account"),
-  identity,
-  failAcme(400, "malformed", "Endpoint requires account kid authentication."),
-]);
+  failAcme(400, "malformed", "Endpoint requires account kid authentication.")
+);
 
 const requireAccountOwner = (ownerPath) =>
-  switchCase([
+  unless(
     (ctx) => pipe(ctx, eq(get(ownerPath), ctx.account.url)),
-    identity,
-    failAcme(403, "unauthorized", "Account does not own this resource."),
-  ]);
+    failAcme(403, "unauthorized", "Account does not own this resource.")
+  );
 
 const requirePostAsGet = switchCase([
   eq(get("payload"), ""),
@@ -901,11 +889,10 @@ const updateOrderAfterChallenge = (state) =>
             switchCase([
               Boolean,
               () => setOrderStatus(state)({ orderPath, status: "ready" }),
-              switchCase([
+              unless(
                 () => result.ok,
-                identity,
-                () => setOrderStatus(state)({ orderPath, status: "invalid" }),
-              ]),
+                () => setOrderStatus(state)({ orderPath, status: "invalid" })
+              ),
             ])
           )
         )
@@ -1029,18 +1016,13 @@ const handleRevokeCert = (state) =>
       certRecord: pipe(
         get("payload.certificate"),
         (derB64) => state.certsByDer.get(derB64),
-        switchCase([
-          Boolean,
-          identity,
-          failAcme(404, "malformed", "Certificate not found."),
-        ])
+        unless(Boolean, failAcme(404, "malformed", "Certificate not found."))
       ),
     }),
-    switchCase([
+    when(
       get("certRecord.revoked"),
-      failAcme(400, "alreadyRevoked", "Certificate has already been revoked."),
-      identity,
-    ]),
+      failAcme(400, "alreadyRevoked", "Certificate has already been revoked.")
+    ),
     switchCase([
       or([
         and([

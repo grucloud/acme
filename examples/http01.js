@@ -7,6 +7,8 @@ import callProp from "rubico/x/callProp.js";
 import identity from "rubico/x/identity.js";
 import isEmpty from "rubico/x/isEmpty.js";
 import prepend from "rubico/x/prepend.js";
+import unless from "rubico/x/unless.js";
+import when from "rubico/x/when.js";
 import {
   createAcmeClient,
   generateAccountKey,
@@ -14,20 +16,7 @@ import {
   LETS_ENCRYPT_STAGING,
 } from "../index.js";
 
-const {
-  all,
-  and,
-  assign,
-  eq,
-  filter,
-  get,
-  map,
-  not,
-  pipe,
-  switchCase,
-  tap,
-  tryCatch,
-} = rubico;
+const { all, and, assign, eq, filter, get, map, pipe, tap, tryCatch } = rubico;
 
 const joinIn = (name) => (dir) => join(dir, name);
 const joinUnder = (dir) => (name) => join(dir, name);
@@ -37,26 +26,16 @@ const writeText =
     writeFile(filePath, content, options);
 
 const parseList = pipe(
-  switchCase([Boolean, identity, () => ""]),
+  unless(Boolean, () => ""),
   callProp("split", ","),
   map(callProp("trim")),
   filter(Boolean)
 );
 
-const toContactUri = switchCase([
-  callProp("includes", ":"),
-  identity,
-  prepend("mailto:"),
-]);
+const toContactUri = unless(callProp("includes", ":"), prepend("mailto:"));
 
 const requireList = (name) =>
-  tap(
-    switchCase([
-      not(isEmpty),
-      identity,
-      () => assert(false, new Error(`${name} is required.`)),
-    ])
-  );
+  tap(when(isEmpty, () => assert(false, new Error(`${name} is required.`))));
 
 const writeChallengeFile =
   (challengeDir) =>

@@ -5,6 +5,8 @@ import isEmpty from "rubico/x/isEmpty.js";
 import isIn from "rubico/x/isIn.js";
 import isString from "rubico/x/isString.js";
 import size from "rubico/x/size.js";
+import unless from "rubico/x/unless.js";
+import when from "rubico/x/when.js";
 import { isBase64UrlToken, isPlainObject, signJws } from "./crypto.js";
 
 const {
@@ -260,14 +262,13 @@ export const fetchDirectory = ({
   );
 
 const requireOrigin = (effectiveOrigin) =>
-  switchCase([
+  unless(
     () => Boolean(effectiveOrigin),
-    identity,
     () =>
       reject(
         new Error("Invalid ACME directory: missing valid newNonce origin.")
-      ),
-  ]);
+      )
+  );
 
 const consumeCachedNonce = (target) => target.nonces.pop() ?? "";
 
@@ -331,7 +332,7 @@ const makeGetNonce = (cfg) =>
   pipe(
     requireOrigin(cfg.effectiveOrigin),
     consumeCachedNonce,
-    switchCase([not(isEmpty), identity, makeFetchFreshNonce(cfg)])
+    when(isEmpty, makeFetchFreshNonce(cfg))
   );
 
 const runSignedPost =
@@ -357,7 +358,7 @@ const runSignedPost =
           ),
       ]),
       tap(
-        switchCase([
+        when(
           () => Boolean(accountUrl),
           () =>
             pipe(
@@ -366,9 +367,8 @@ const runSignedPost =
                 allowedOrigin: cfg.effectiveOrigin,
                 allowInsecureHttp: cfg.allowInsecureHttp,
               })
-            ),
-          identity,
-        ])
+            )
+        )
       ),
       validateUrl({
         allowedOrigin: cfg.effectiveOrigin,

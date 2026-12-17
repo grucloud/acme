@@ -18,6 +18,7 @@ import last from "rubico/x/last.js";
 import prepend from "rubico/x/prepend.js";
 import size from "rubico/x/size.js";
 import uniq from "rubico/x/uniq.js";
+import when from "rubico/x/when.js";
 
 const {
   all,
@@ -399,11 +400,7 @@ const spkiOf = pipe(
   callProp("export", { type: "spki", format: "der" })
 );
 
-const stripWildcard = switchCase([
-  callProp("startsWith", "*."),
-  callProp("slice", 2),
-  identity,
-]);
+const stripWildcard = when(callProp("startsWith", "*."), callProp("slice", 2));
 
 const toAsciiDomain = switchCase([
   callProp("startsWith", "*."),
