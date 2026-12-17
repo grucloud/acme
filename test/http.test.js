@@ -3,7 +3,12 @@ import { test } from "node:test";
 import rubico from "rubico";
 import callProp from "rubico/x/callProp.js";
 import { generateAccountKey } from "../crypto.js";
-import { createTransport, fetchDirectory, originOf, validateUrl } from "../http.js";
+import {
+  createTransport,
+  fetchDirectory,
+  originOf,
+  validateUrl,
+} from "../http.js";
 
 const { get, pipe, tap } = rubico;
 
@@ -22,26 +27,32 @@ const makeStreamResponseFetch = (streamOpts) =>
     new Response(new ReadableStream(streamOpts), {
       status: 200,
       headers: { "Content-Type": "application/json" },
-    }),
+    })
   );
 
-const makeCountingFetch = pipe([
+const makeCountingFetch = pipe(
   callProp("values"),
-  (iterator) => () => pipe(iterator, [callProp("next"), get("value"), (build) => build()]),
-]);
+  (iterator) => () =>
+    pipe(iterator, callProp("next"), get("value"), (build) => build())
+);
 
 test("originOf handles non-http protocols and malformed URLs", () =>
-  pipe([
-    tap(() => assert.equal(originOf("https://acme.example/directory"), "https://acme.example")),
+  pipe(
+    tap(() =>
+      assert.equal(
+        originOf("https://acme.example/directory"),
+        "https://acme.example"
+      )
+    ),
     tap(() => assert.equal(originOf("ftp://acme.example/file"), undefined)),
-    tap(() => assert.equal(originOf("not-a-valid-url"), undefined)),
-  ])());
+    tap(() => assert.equal(originOf("not-a-valid-url"), undefined))
+  )());
 
 test("validateUrl rejects malformed URLs", () =>
-  assert.rejects(() => pipe("not-a-url", [validateUrl()]), /Invalid ACME URL/));
+  assert.rejects(() => pipe("not-a-url", validateUrl()), /Invalid ACME URL/));
 
 test("fetchDirectory handles non-ok HTTP status, non-stream text responses, and invalid JSON", () =>
-  pipe([
+  pipe(
     () =>
       assert.rejects(
         () =>
@@ -54,7 +65,7 @@ test("fetchDirectory handles non-ok HTTP status, non-stream text responses, and 
               textBody: "Internal Server Error",
             }),
           }),
-        /Failed to fetch ACME directory \(500\)/,
+        /Failed to fetch ACME directory \(500\)/
       ),
     () =>
       assert.rejects(
@@ -69,7 +80,7 @@ test("fetchDirectory handles non-ok HTTP status, non-stream text responses, and 
             }),
             maxResponseBytes: 32,
           }),
-        /exceeds maximum size/,
+        /exceeds maximum size/
       ),
     () =>
       assert.rejects(
@@ -83,24 +94,25 @@ test("fetchDirectory handles non-ok HTTP status, non-stream text responses, and 
               textBody: "{not-valid-json",
             }),
           }),
-        /not a valid JSON object/,
-      ),
-  ])());
+        /not a valid JSON object/
+      )
+  )());
 
 test("readStreamLimit handles cancel rejection and stream read errors", () =>
-  pipe([
+  pipe(
     () =>
       assert.rejects(
         () =>
           fetchDirectory({
             directoryUrl: "https://acme.example/directory",
             fetch: makeStreamResponseFetch({
-              pull: (controller) => controller.enqueue(new Uint8Array(128).fill(65)),
+              pull: (controller) =>
+                controller.enqueue(new Uint8Array(128).fill(65)),
               cancel: () => Promise.reject(new Error("cancel failed")),
             }),
             maxResponseBytes: 32,
           }),
-        /exceeds maximum size/,
+        /exceeds maximum size/
       ),
     () =>
       assert.rejects(
@@ -111,12 +123,12 @@ test("readStreamLimit handles cancel rejection and stream read errors", () =>
               pull: () => Promise.reject(new Error("stream read boom")),
             }),
           }),
-        /stream read boom/,
-      ),
-  ])());
+        /stream read boom/
+      )
+  )());
 
 test("createTransport covers getNonce, missing origin, nonce fetch failure, malformed POST nonce, and empty error body", () =>
-  pipe([
+  pipe(
     () => ({
       directory: {
         newNonce: "https://acme.example/new-nonce",
@@ -124,7 +136,12 @@ test("createTransport covers getNonce, missing origin, nonce fetch failure, malf
       },
       accountKey: generateAccountKey(),
     }),
-    tap(() => assert.rejects(() => createTransport({ directory: {} }).getNonce(), /missing valid newNonce origin/)),
+    tap(() =>
+      assert.rejects(
+        () => createTransport({ directory: {} }).getNonce(),
+        /missing valid newNonce origin/
+      )
+    ),
     tap(({ directory }) =>
       assert.rejects(
         () =>
@@ -132,37 +149,59 @@ test("createTransport covers getNonce, missing origin, nonce fetch failure, malf
             directory,
             fetch: () => Promise.resolve(new Response(null, { status: 503 })),
           }).getNonce(),
-        /Failed to fetch ACME nonce \(503\)/,
-      ),
+        /Failed to fetch ACME nonce \(503\)/
+      )
     ),
     tap(({ directory, accountKey }) =>
-      pipe([
+      pipe(
         () =>
           createTransport({
             directory,
             fetch: makeCountingFetch([
-              () => Promise.resolve(new Response(null, { status: 200, headers: { "Replay-Nonce": "good-nonce-1" } })),
+              () =>
+                Promise.resolve(
+                  new Response(null, {
+                    status: 200,
+                    headers: { "Replay-Nonce": "good-nonce-1" },
+                  })
+                ),
               () =>
                 Promise.resolve(
                   new Response(JSON.stringify({ status: "valid" }), {
                     status: 201,
-                    headers: { "Content-Type": "application/json", "Replay-Nonce": "bad nonce!" },
-                  }),
+                    headers: {
+                      "Content-Type": "application/json",
+                      "Replay-Nonce": "bad nonce!",
+                    },
+                  })
                 ),
             ]),
           }),
-        tap(pipe([callProp("getNonce"), (nonce) => assert.equal(nonce, "good-nonce-1")])),
+        tap(
+          pipe(callProp("getNonce"), (nonce) =>
+            assert.equal(nonce, "good-nonce-1")
+          )
+        ),
         () =>
           createTransport({
             directory,
             fetch: makeCountingFetch([
-              () => Promise.resolve(new Response(null, { status: 200, headers: { "Replay-Nonce": "good-nonce-1" } })),
+              () =>
+                Promise.resolve(
+                  new Response(null, {
+                    status: 200,
+                    headers: { "Replay-Nonce": "good-nonce-1" },
+                  })
+                ),
               () =>
                 Promise.resolve(
                   new Response(JSON.stringify({ status: "valid" }), {
                     status: 201,
-                    headers: { "Content-Type": "application/json", "Replay-Nonce": "bad nonce!" },
-                  }),
+                    headers: {
+                      "Content-Type": "application/json",
+                      "Replay-Nonce": "bad nonce!",
+                    },
+                  })
                 ),
             ]),
           }),
@@ -175,18 +214,30 @@ test("createTransport covers getNonce, missing origin, nonce fetch failure, malf
                 accountKey,
                 useJwk: true,
               }),
-            /malformed Replay-Nonce/,
-          ),
-      ])(),
+            /malformed Replay-Nonce/
+          )
+      )()
     ),
     tap(({ directory, accountKey }) =>
-      pipe([
+      pipe(
         () =>
           createTransport({
             directory,
             fetch: makeCountingFetch([
-              () => Promise.resolve(new Response(null, { status: 200, headers: { "Replay-Nonce": "good-nonce-2" } })),
-              () => Promise.resolve(new Response("", { status: 500, headers: { "Replay-Nonce": "good-nonce-3" } })),
+              () =>
+                Promise.resolve(
+                  new Response(null, {
+                    status: 200,
+                    headers: { "Replay-Nonce": "good-nonce-2" },
+                  })
+                ),
+              () =>
+                Promise.resolve(
+                  new Response("", {
+                    status: 500,
+                    headers: { "Replay-Nonce": "good-nonce-3" },
+                  })
+                ),
             ]),
           }),
         (tEmptyErr) =>
@@ -198,8 +249,8 @@ test("createTransport covers getNonce, missing origin, nonce fetch failure, malf
                 accountKey,
                 useJwk: true,
               }),
-            /ACME request failed with status 500/,
-          ),
-      ])(),
-    ),
-  ])());
+            /ACME request failed with status 500/
+          )
+      )()
+    )
+  )());

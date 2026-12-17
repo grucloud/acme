@@ -26,7 +26,20 @@ import {
   makeTempDir,
 } from "./helpers.js";
 
-const { and, assign, eq, get, gt, map, not, or, pipe, switchCase, tap, tryCatch } = rubico;
+const {
+  and,
+  assign,
+  eq,
+  get,
+  gt,
+  map,
+  not,
+  or,
+  pipe,
+  switchCase,
+  tap,
+  tryCatch,
+} = rubico;
 
 const makeSelfSignedCertPem = (days, cn = "managed.example") =>
   execFileSync(
@@ -46,21 +59,22 @@ const makeSelfSignedCertPem = (days, cn = "managed.example") =>
       "-subj",
       `/CN=${cn}`,
     ],
-    { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+    { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }
   );
 
 const waitForErrors = ({ errors, remaining = 40 }) =>
-  pipe(errors, [
+  pipe(
+    errors,
     switchCase([
-      or([pipe([size, gt(identity, 0)]), () => remaining <= 0]),
+      or([pipe(size, gt(identity, 0)), () => remaining <= 0]),
       identity,
       () =>
-        pipe([
+        pipe(
           () => new Promise((r) => setTimeout(r, 10)),
-          () => waitForErrors({ errors, remaining: remaining - 1 }),
-        ])(),
-    ]),
-  ]);
+          () => waitForErrors({ errors, remaining: remaining - 1 })
+        )(),
+    ])
+  );
 
 const HASH_BY_ALG = { ES384: "sha384", ES512: "sha512", RS256: "sha256" };
 
@@ -80,9 +94,14 @@ const createMockState = () => ({
 });
 
 const createVerifySignedPost = ({ state }) =>
-  pipe([
+  pipe(
     JSON.parse,
-    (jws) => ({ jws, header: JSON.parse(Buffer.from(jws.protected, "base64url").toString("utf8")) }),
+    (jws) => ({
+      jws,
+      header: JSON.parse(
+        Buffer.from(jws.protected, "base64url").toString("utf8")
+      ),
+    }),
     tap(({ header }) => assert.ok(state.activeNonces.delete(header.nonce))),
     assign({
       publicKey: ({ header }) =>
@@ -99,64 +118,93 @@ const createVerifySignedPost = ({ state }) =>
           Buffer.from(`${jws.protected}.${jws.payload}`),
           {
             key: publicKey,
-            dsaEncoding: switchCase([() => header.alg.startsWith("ES"), () => "ieee-p1363", () => undefined])(),
+            dsaEncoding: switchCase([
+              () => header.alg.startsWith("ES"),
+              () => "ieee-p1363",
+              () => undefined,
+            ])(),
           },
-          Buffer.from(jws.signature, "base64url"),
+          Buffer.from(jws.signature, "base64url")
         ),
-        true,
-      ),
+        true
+      )
     ),
     ({ jws, publicKey }) => ({
       publicKey,
-      payload: pipe(jws, [
+      payload: pipe(
+        jws,
         get("payload"),
         switchCase([
           eq(identity, ""),
           identity,
-          pipe([(b64) => Buffer.from(b64, "base64url").toString("utf8"), JSON.parse]),
-        ]),
-      ]),
-    }),
-  ]);
+          pipe(
+            (b64) => Buffer.from(b64, "base64url").toString("utf8"),
+            JSON.parse
+          ),
+        ])
+      ),
+    })
+  );
 
 const createHandlePost =
-  ({ certDays, verifyChallengeHttp, state, nextNonce, sendJson, verifySignedPost }) =>
+  ({
+    certDays,
+    verifyChallengeHttp,
+    state,
+    nextNonce,
+    sendJson,
+    verifySignedPost,
+  }) =>
   ({ req, res, url }) =>
-    pipe(req, [
+    pipe(
+      req,
       text,
       verifySignedPost,
       switchCase([
         eq(() => req.url, "/new-account"),
         ({ publicKey, payload }) =>
-          pipe(state, [
+          pipe(
+            state,
             (s) => (s.accountSeq += 1),
             String,
             prepend(`${state.baseUrl}/acct/`),
-            tap((accountUrl) => state.accounts.set(accountUrl, { publicKey, contact: payload.contact })),
+            tap((accountUrl) =>
+              state.accounts.set(accountUrl, {
+                publicKey,
+                contact: payload.contact,
+              })
+            ),
             (accountUrl) =>
               sendJson(res)({
                 status: 201,
                 body: { status: "valid", contact: payload.contact },
                 headers: { Location: accountUrl },
-              }),
-          ]),
+              })
+          ),
         eq(() => req.url, "/new-order"),
         switchCase([
           () => state.failNextOrder,
-          pipe([
+          pipe(
             tap(() => (state.failNextOrder = false)),
-            () => sendJson(res)({ status: 500, body: { detail: "Simulated renewal outage" } }),
-          ]),
+            () =>
+              sendJson(res)({
+                status: 500,
+                body: { detail: "Simulated renewal outage" },
+              })
+          ),
           ({ payload }) =>
-            pipe(state, [
+            pipe(
+              state,
               (s) => (s.orderSeq += 1),
               (id) => ({ id, orderUrl: `${state.baseUrl}/order/${id}` }),
               assign({
                 authzUrls: ({ id, orderUrl }) =>
-                  pipe(payload, [
+                  pipe(
+                    payload,
                     get("identifiers"),
                     map((identifier, idx) =>
-                      pipe(idx, [
+                      pipe(
+                        idx,
                         String,
                         prepend(`${state.baseUrl}/authz/${id}-`),
                         (authzUrl) => ({
@@ -175,12 +223,16 @@ const createHandlePost =
                             challenges: [challenge],
                           }),
                         }),
-                        tap(({ authzUrl, authz }) => state.authzs.set(authzUrl, { authz, orderUrl })),
-                        tap(({ authzUrl, challenge }) => state.challenges.set(challenge.url, authzUrl)),
-                        get("authzUrl"),
-                      ]),
-                    ),
-                  ]),
+                        tap(({ authzUrl, authz }) =>
+                          state.authzs.set(authzUrl, { authz, orderUrl })
+                        ),
+                        tap(({ authzUrl, challenge }) =>
+                          state.challenges.set(challenge.url, authzUrl)
+                        ),
+                        get("authzUrl")
+                      )
+                    )
+                  ),
               }),
               assign({
                 order: ({ orderUrl, authzUrls }) => ({
@@ -191,172 +243,256 @@ const createHandlePost =
                 }),
               }),
               tap(({ id, orderUrl, order }) =>
-                state.orders.set(orderUrl, { order, certUrl: `${state.baseUrl}/cert/${id}` }),
+                state.orders.set(orderUrl, {
+                  order,
+                  certUrl: `${state.baseUrl}/cert/${id}`,
+                })
               ),
-              ({ orderUrl, order }) => sendJson(res)({ status: 201, body: order, headers: { Location: orderUrl } }),
-            ]),
+              ({ orderUrl, order }) =>
+                sendJson(res)({
+                  status: 201,
+                  body: order,
+                  headers: { Location: orderUrl },
+                })
+            ),
         ]),
         () => state.authzs.has(url),
         () =>
-          pipe(url, [
+          pipe(
+            url,
             (u) => state.authzs.get(u),
             tap(
               switchCase([
                 eq(get("authz.status"), "processing"),
                 (entry) =>
-                  pipe(entry, [
+                  pipe(
+                    entry,
                     get("authz.challenges.0"),
                     tap((challenge) =>
                       switchCase([
                         () => Boolean(verifyChallengeHttp),
                         () =>
-                          pipe(challenge, [
+                          pipe(
+                            challenge,
                             get("token"),
                             verifyChallengeHttp,
-                            (served) => state.presentedTokens.push({ token: challenge.token, served }),
-                          ]),
+                            (served) =>
+                              state.presentedTokens.push({
+                                token: challenge.token,
+                                served,
+                              })
+                          ),
                         identity,
-                      ])(),
+                      ])()
                     ),
                     tap(() => (entry.authz.status = "valid")),
                     tap((challenge) => (challenge.status = "valid")),
-                    tap(() => (state.orders.get(entry.orderUrl).order.status = "ready")),
-                  ]),
+                    tap(
+                      () =>
+                        (state.orders.get(entry.orderUrl).order.status =
+                          "ready")
+                    )
+                  ),
                 identity,
-              ]),
+              ])
             ),
-            (entry) => sendJson(res)({ status: 200, body: entry.authz, headers: { "Retry-After": "0" } }),
-          ]),
+            (entry) =>
+              sendJson(res)({
+                status: 200,
+                body: entry.authz,
+                headers: { "Retry-After": "0" },
+              })
+          ),
         () => state.challenges.has(url),
         () =>
-          pipe(url, [
+          pipe(
+            url,
             (u) => state.challenges.get(u),
             (authzUrl) => state.authzs.get(authzUrl),
             tap((entry) => (entry.authz.status = "processing")),
             tap((entry) => (entry.authz.challenges[0].status = "processing")),
-            (entry) => sendJson(res)({ status: 200, body: entry.authz.challenges[0] }),
-          ]),
+            (entry) =>
+              sendJson(res)({ status: 200, body: entry.authz.challenges[0] })
+          ),
         () => url.endsWith("/finalize"),
         () =>
-          pipe(url, [
+          pipe(
+            url,
             orderPathFromFinalize,
             (orderUrl) => state.orders.get(orderUrl),
             tap((entry) => (entry.order.status = "valid")),
             tap((entry) => (entry.order.certificate = entry.certUrl)),
             tap((entry) =>
-              state.certificates.set(entry.certUrl, makeSelfSignedCertPem(certDays, entry.order.identifiers[0].value)),
+              state.certificates.set(
+                entry.certUrl,
+                makeSelfSignedCertPem(
+                  certDays,
+                  entry.order.identifiers[0].value
+                )
+              )
             ),
-            (entry) => sendJson(res)({ status: 200, body: entry.order }),
-          ]),
+            (entry) => sendJson(res)({ status: 200, body: entry.order })
+          ),
         () => state.orders.has(url),
-        () => sendJson(res)({ status: 200, body: state.orders.get(url).order, headers: { "Retry-After": "0" } }),
+        () =>
+          sendJson(res)({
+            status: 200,
+            body: state.orders.get(url).order,
+            headers: { "Retry-After": "0" },
+          }),
         () => state.certificates.has(url),
-        () => sendCertificate({ res, nextNonce, certificates: state.certificates, url }),
+        () =>
+          sendCertificate({
+            res,
+            nextNonce,
+            certificates: state.certificates,
+            url,
+          }),
         () => sendJson(res)({ status: 404, body: { detail: "Not found" } }),
-      ]),
-    ]);
+      ])
+    );
 
 const listenMock = ({ context, state, nextNonce, handlePost }) =>
-  pipe([
+  pipe(
     () =>
       createServer((req, res) =>
-        pipe({ req, res }, [
+        pipe(
+          { req, res },
           assign({ url: () => `${state.baseUrl}${req.url}` }),
           tryCatch(
             switchCase([
-              and([eq(get("req.method"), "GET"), eq(get("req.url"), "/directory")]),
+              and([
+                eq(get("req.method"), "GET"),
+                eq(get("req.url"), "/directory"),
+              ]),
               () => sendDirectory({ res, baseUrl: state.baseUrl }),
-              and([eq(get("req.method"), "HEAD"), eq(get("req.url"), "/new-nonce")]),
+              and([
+                eq(get("req.method"), "HEAD"),
+                eq(get("req.url"), "/new-nonce"),
+              ]),
               () => sendNonce({ res, nextNonce }),
               handlePost,
             ]),
             (err) =>
-              pipe(res, [
+              pipe(
+                res,
                 tap.if(not(get("headersSent")), callProp("writeHead", 500)),
                 () => err,
                 String,
-                end(res),
-              ]),
-          ),
-        ]),
+                end(res)
+              )
+          )
+        )
       ),
     tap(callProp("listen", 0, "127.0.0.1")),
     tap((server) => once(server, "listening")),
     tap((server) => context.after(closeHttpServer(server))),
-    tap((server) => (state.baseUrl = `http://127.0.0.1:${server.address().port}`)),
+    tap(
+      (server) => (state.baseUrl = `http://127.0.0.1:${server.address().port}`)
+    ),
     () => ({
       directoryUrl: `${state.baseUrl}/directory`,
       accounts: state.accounts,
       presentedTokens: state.presentedTokens,
       setFailNextOrder: (value) => (state.failNextOrder = value),
-    }),
-  ])();
+    })
+  )();
 
-const startMockAcmeForManager = (context, { certDays = 90, verifyChallengeHttp } = {}) =>
-  pipe({ context, certDays, verifyChallengeHttp }, [
+const startMockAcmeForManager = (
+  context,
+  { certDays = 90, verifyChallengeHttp } = {}
+) =>
+  pipe(
+    { context, certDays, verifyChallengeHttp },
     assign({ state: createMockState }),
-    assign({ nextNonce: createNextNonce("mgr-nonce-"), verifySignedPost: createVerifySignedPost }),
+    assign({
+      nextNonce: createNextNonce("mgr-nonce-"),
+      verifySignedPost: createVerifySignedPost,
+    }),
     assign({ sendJson: createSendJson }),
     assign({ handlePost: createHandlePost }),
-    listenMock,
-  ]);
+    listenMock
+  );
 
 test("startChallengeHttpServer serves challenges, 404s unknown tokens, and redirects other paths", (context) =>
-  pipe([
+  pipe(
     () => new Map([["abc-token", "abc-token.thumbprint"]]),
     startChallengeHttpServer({ port: 0 }),
     tap((server) => context.after(closeHttpServer(server))),
     tap(() => assert.ok(isFunction(startChallengeHttpServer()))),
     (server) => ({ port: server.address().port }),
     tap(({ port }) =>
-      pipe([
-        () => globalThis.fetch(`http://127.0.0.1:${port}/.well-known/acme-challenge/abc-token`),
+      pipe(
+        () =>
+          globalThis.fetch(
+            `http://127.0.0.1:${port}/.well-known/acme-challenge/abc-token`
+          ),
         tap((hit) => assert.equal(hit.status, 200)),
         callProp("text"),
-        (body) => assert.equal(body, "abc-token.thumbprint"),
-      ])(),
+        (body) => assert.equal(body, "abc-token.thumbprint")
+      )()
     ),
     tap(({ port }) =>
-      pipe([
-        () => globalThis.fetch(`http://127.0.0.1:${port}/.well-known/acme-challenge/missing`),
+      pipe(
+        () =>
+          globalThis.fetch(
+            `http://127.0.0.1:${port}/.well-known/acme-challenge/missing`
+          ),
         tap((miss) => assert.equal(miss.status, 404)),
         callProp("text"),
-        (body) => assert.equal(body, "Not found"),
-      ])(),
+        (body) => assert.equal(body, "Not found")
+      )()
     ),
     ({ port }) =>
-      pipe([
-        () => globalThis.fetch(`http://127.0.0.1:${port}/hello?x=1`, { redirect: "manual" }),
+      pipe(
+        () =>
+          globalThis.fetch(`http://127.0.0.1:${port}/hello?x=1`, {
+            redirect: "manual",
+          }),
         tap((redir) => assert.equal(redir.status, 301)),
-        tap((redir) => assert.equal(redir.headers.get("location"), `https://127.0.0.1:${port}/hello?x=1`)),
-      ])(),
-  ])());
+        tap((redir) =>
+          assert.equal(
+            redir.headers.get("location"),
+            `https://127.0.0.1:${port}/hello?x=1`
+          )
+        )
+      )()
+  )());
 
 test("manageCertificate validates domains, contact, and stateDir", (context) =>
-  pipe("acme-mgr-val-", [
-    makeTempDir(context),
-    (stateDir) =>
-      pipe(
+  pipe("acme-mgr-val-", makeTempDir(context), (stateDir) =>
+    pipe(
+      [
         [
-          [{ domains: [], contact: ["ops@a.example"], stateDir }, /domains is required/],
-          [{ domains: ["a.example"], contact: [], stateDir }, /contact is required/],
-          [{ domains: ["a.example"], contact: ["ops@a.example"], stateDir: "" }, /stateDir is required/],
+          { domains: [], contact: ["ops@a.example"], stateDir },
+          /domains is required/,
         ],
-        [map(([opts, pattern]) => assert.rejects(() => manageCertificate(opts), pattern))],
-      ),
-  ]));
+        [
+          { domains: ["a.example"], contact: [], stateDir },
+          /contact is required/,
+        ],
+        [
+          { domains: ["a.example"], contact: ["ops@a.example"], stateDir: "" },
+          /stateDir is required/,
+        ],
+      ],
+      map(([opts, pattern]) =>
+        assert.rejects(() => manageCertificate(opts), pattern)
+      )
+    )
+  ));
 
 test("manageCertificate issues, serves HTTP-01 challenges, reuses, renews, and schedules renewal", (context) =>
-  pipe([
+  pipe(
     () => ({
       runtime: { challengePort: 0 },
       stalePem: makeSelfSignedCertPem(5, "managed.example"),
       customHookEvents: [],
     }),
     assign({
-      stateDir: () => pipe("acme-mgr-life-", [makeTempDir(context)]),
-      stateDir2: () => pipe("acme-mgr-custom-", [makeTempDir(context)]),
-      stateDir3: () => pipe("acme-mgr-http01-", [makeTempDir(context)]),
+      stateDir: () => pipe("acme-mgr-life-", makeTempDir(context)),
+      stateDir2: () => pipe("acme-mgr-custom-", makeTempDir(context)),
+      stateDir3: () => pipe("acme-mgr-http01-", makeTempDir(context)),
       acme: ({ runtime }) =>
         startMockAcmeForManager(context, {
           certDays: 90,
@@ -365,18 +501,21 @@ test("manageCertificate issues, serves HTTP-01 challenges, reuses, renews, and s
               not(() => runtime.challengePort),
               () => "",
               () =>
-                pipe(token, [
-                  prepend(`http://127.0.0.1:${runtime.challengePort}/.well-known/acme-challenge/`),
+                pipe(
+                  token,
+                  prepend(
+                    `http://127.0.0.1:${runtime.challengePort}/.well-known/acme-challenge/`
+                  ),
                   (targetUrl) => globalThis.fetch(targetUrl),
                   tap((res) => assert.equal(res.status, 200)),
-                  callProp("text"),
-                ]),
+                  callProp("text")
+                ),
             ])(),
         }),
     }),
     assign({
       managed: ({ stateDir, acme }) =>
-        pipe([
+        pipe(
           () => ({
             domains: ["managed.example"],
             contact: ["ops@managed.example", "mailto:sec@managed.example"],
@@ -388,78 +527,108 @@ test("manageCertificate issues, serves HTTP-01 challenges, reuses, renews, and s
             checkIntervalMs: 15,
           }),
           manageCertificate,
-          tap((m) => context.after(() => m.stop())),
-        ])(),
+          tap((m) => context.after(() => m.stop()))
+        )(),
     }),
     tap(({ managed }) => assert.ok(managed.httpServer)),
-    tap(({ runtime, managed }) => (runtime.challengePort = managed.httpServer.address().port)),
-    tap(({ managed }) => assert.match(managed.key, /^-----BEGIN PRIVATE KEY-----/)),
-    tap(({ managed }) => assert.match(managed.cert, /^-----BEGIN CERTIFICATE-----/)),
+    tap(
+      ({ runtime, managed }) =>
+        (runtime.challengePort = managed.httpServer.address().port)
+    ),
+    tap(({ managed }) =>
+      assert.match(managed.key, /^-----BEGIN PRIVATE KEY-----/)
+    ),
+    tap(({ managed }) =>
+      assert.match(managed.cert, /^-----BEGIN CERTIFICATE-----/)
+    ),
     tap(({ acme }) =>
       assert.deepEqual([...acme.accounts.values()][0].contact, [
         "mailto:ops@managed.example",
         "mailto:sec@managed.example",
-      ]),
+      ])
     ),
-    tap(pipe([get("managed"), callProp("checkAndRenew"), (renewed) => assert.equal(renewed, false)])),
-    tap(({ stateDir, stalePem }) => pipe(stateDir, [joinIn("fullchain.pem"), (p) => writeFile(p, stalePem, "utf8")])),
+    tap(
+      pipe(get("managed"), callProp("checkAndRenew"), (renewed) =>
+        assert.equal(renewed, false)
+      )
+    ),
+    tap(({ stateDir, stalePem }) =>
+      pipe(stateDir, joinIn("fullchain.pem"), (p) =>
+        writeFile(p, stalePem, "utf8")
+      )
+    ),
     tap(({ managed }) =>
-      pipe(
-        [],
-        [
-          (renewedEvents) =>
-            pipe([
-              () => managed.checkAndRenew((ctx) => renewedEvents.push(ctx)),
-              tap((renewed) => assert.equal(renewed, true)),
-              tap(() => assert.equal(renewedEvents.length, 1)),
-              tap(() => assert.equal(renewedEvents[0].key, managed.key)),
-              tap(() => assert.match(renewedEvents[0].cert, /^-----BEGIN CERTIFICATE-----/)),
-            ])(),
-        ],
-      ),
+      pipe([], (renewedEvents) =>
+        pipe(
+          () => managed.checkAndRenew((ctx) => renewedEvents.push(ctx)),
+          tap((renewed) => assert.equal(renewed, true)),
+          tap(() => assert.equal(renewedEvents.length, 1)),
+          tap(() => assert.equal(renewedEvents[0].key, managed.key)),
+          tap(() =>
+            assert.match(renewedEvents[0].cert, /^-----BEGIN CERTIFICATE-----/)
+          )
+        )()
+      )
     ),
     tap(({ stateDir, stalePem, acme, managed }) =>
-      pipe([
+      pipe(
         () => ({ errors: [], origConsoleError: console.error }),
-        tap(() => pipe(stateDir, [joinIn("fullchain.pem"), (p) => writeFile(p, stalePem, "utf8")])),
+        tap(() =>
+          pipe(stateDir, joinIn("fullchain.pem"), (p) =>
+            writeFile(p, stalePem, "utf8")
+          )
+        ),
         tap(() => acme.setFailNextOrder(true)),
-        tap(({ errors }) => (console.error = (...args) => errors.push(args.join(" ")))),
+        tap(
+          ({ errors }) =>
+            (console.error = (...args) => errors.push(args.join(" ")))
+        ),
         tap(() => managed.startRenewal(() => undefined)),
         ({ errors, origConsoleError }) =>
-          pipe({ errors }, [
+          pipe(
+            { errors },
             tryCatch(waitForErrors, () => undefined),
             tap(() => (console.error = origConsoleError)),
             () => managed.stop(),
-            () => assert.ok(errors.some(callProp("includes", "ACME renewal failed:"))),
-          ]),
-      ])(),
+            () =>
+              assert.ok(
+                errors.some(callProp("includes", "ACME renewal failed:"))
+              )
+          )
+      )()
     ),
     tap(({ runtime }) => (runtime.challengePort = 0)),
     assign({
       managedCustom: ({ stateDir2, acme, customHookEvents }) =>
-        pipe([
+        pipe(
           () => ({
             domains: ["custom.example"],
             contact: ["mailto:custom@custom.example"],
             stateDir: stateDir2,
             directoryUrl: acme.directoryUrl,
             pollIntervalMs: 1,
-            onChallenge: (info) => customHookEvents.push(["present", info.token]),
-            onChallengeCleanup: (info) => customHookEvents.push(["cleanup", info.token]),
+            onChallenge: (info) =>
+              customHookEvents.push(["present", info.token]),
+            onChallengeCleanup: (info) =>
+              customHookEvents.push(["cleanup", info.token]),
             checkIntervalMs: 15,
             onError: (err) => customHookEvents.push(["err", err.message]),
           }),
           manageCertificate,
-          tap((m) => context.after(() => m.stop())),
-        ])(),
+          tap((m) => context.after(() => m.stop()))
+        )(),
     }),
     tap(({ managedCustom }) => assert.equal(managedCustom.httpServer, null)),
-    tap(({ customHookEvents }) => assert.equal(customHookEvents[0][0], "present")),
-    tap(({ customHookEvents }) => assert.equal(customHookEvents[1][0], "cleanup")),
+    tap(({ customHookEvents }) =>
+      assert.equal(customHookEvents[0][0], "present")
+    ),
+    tap(({ customHookEvents }) =>
+      assert.equal(customHookEvents[1][0], "cleanup")
+    ),
     tap(({ managedCustom }) => managedCustom.stop()),
     assign({
       managedDefaultPort0: ({ stateDir3, acme }) =>
-        pipe([
+        pipe(
           () => ({
             domains: ["http01.example"],
             contact: ["http01@http01.example"],
@@ -469,19 +638,32 @@ test("manageCertificate issues, serves HTTP-01 challenges, reuses, renews, and s
             httpPort: 0,
           }),
           manageCertificate,
-          tap((m) => context.after(() => m.stop())),
-        ])(),
+          tap((m) => context.after(() => m.stop()))
+        )(),
     }),
-    tap(({ runtime, managedDefaultPort0 }) => (runtime.challengePort = managedDefaultPort0.httpServer.address().port)),
+    tap(
+      ({ runtime, managedDefaultPort0 }) =>
+        (runtime.challengePort = managedDefaultPort0.httpServer.address().port)
+    ),
     tap(({ acme }) => (acme.presentedTokens.length = 0)),
-    tap(({ stateDir3, stalePem }) => pipe(stateDir3, [joinIn("fullchain.pem"), (p) => writeFile(p, stalePem, "utf8")])),
+    tap(({ stateDir3, stalePem }) =>
+      pipe(stateDir3, joinIn("fullchain.pem"), (p) =>
+        writeFile(p, stalePem, "utf8")
+      )
+    ),
     tap(({ managedDefaultPort0, acme }) =>
-      pipe([
+      pipe(
         () => managedDefaultPort0.checkAndRenew(),
         tap((renewed) => assert.equal(renewed, true)),
         tap(() => assert.equal(acme.presentedTokens.length, 1)),
-        tap(() => assert.ok(acme.presentedTokens[0].served.startsWith(`${acme.presentedTokens[0].token}.`))),
-        () => managedDefaultPort0.stop(),
-      ])(),
-    ),
-  ])());
+        tap(() =>
+          assert.ok(
+            acme.presentedTokens[0].served.startsWith(
+              `${acme.presentedTokens[0].token}.`
+            )
+          )
+        ),
+        () => managedDefaultPort0.stop()
+      )()
+    )
+  )());

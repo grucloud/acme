@@ -12,21 +12,33 @@ const { eq, pipe, switchCase, tap } = rubico;
 export const joinIn = (name) => (dir) => join(dir, name);
 
 export const makeTempDir = (context) => (prefix) =>
-  pipe([
+  pipe(
     tmpdir,
     joinIn(prefix),
     mkdtemp,
-    tap((dir) => context.after(() => rm(dir, { recursive: true, force: true }))),
-  ])();
+    tap((dir) => context.after(() => rm(dir, { recursive: true, force: true })))
+  )();
 
 export const closeHttpServer = (server) => () =>
-  new Promise((resolveClose) => pipe(server, [tap((s) => s.closeAllConnections?.()), callProp("close", resolveClose)]));
+  new Promise((resolveClose) =>
+    pipe(
+      server,
+      tap((s) => s.closeAllConnections?.()),
+      callProp("close", resolveClose)
+    )
+  );
 
 export const createNextNonce =
   (prefix) =>
   ({ state }) =>
   () =>
-    pipe(state, [(s) => (s.nonceSeq += 1), String, prepend(prefix), tap((n) => state.activeNonces.add(n))]);
+    pipe(
+      state,
+      (s) => (s.nonceSeq += 1),
+      String,
+      prepend(prefix),
+      tap((n) => state.activeNonces.add(n))
+    );
 
 export const orderPathFromFinalize = callProp("slice", 0, -"/finalize".length);
 
@@ -36,17 +48,22 @@ export const createSendJson =
   ({ nextNonce }) =>
   (res) =>
   ({ status, body, headers = {} }) =>
-    pipe([
+    pipe(
       nextNonce,
-      (nonce) => ({ "Content-Type": "application/json", "Replay-Nonce": nonce, ...headers }),
+      (nonce) => ({
+        "Content-Type": "application/json",
+        "Replay-Nonce": nonce,
+        ...headers,
+      }),
       writeHead(res, status),
       () => body,
       encodeJson,
-      end(res),
-    ])();
+      end(res)
+    )();
 
 export const sendDirectory = ({ res, baseUrl, overrides }) =>
-  pipe(baseUrl, [
+  pipe(
+    baseUrl,
     (base) => ({
       newNonce: `${base}/new-nonce`,
       newAccount: `${base}/new-account`,
@@ -56,36 +73,40 @@ export const sendDirectory = ({ res, baseUrl, overrides }) =>
     }),
     JSON.stringify,
     tap(() => res.writeHead(200, { "Content-Type": "application/json" })),
-    end(res),
-  ]);
+    end(res)
+  );
 
 export const sendNonce = ({ res, nextNonce, override }) =>
-  pipe([
+  pipe(
     () => override ?? nextNonce(),
     (nonce) => ({ "Replay-Nonce": nonce, "Cache-Control": "no-store" }),
     writeHead(res, 200),
     () => "",
-    end(res),
-  ])();
+    end(res)
+  )();
 
 export const sendWithNonce = ({ res, nextNonce, status, contentType, body }) =>
-  pipe([
+  pipe(
     nextNonce,
     (nonce) => ({ "Replay-Nonce": nonce, "Content-Type": contentType }),
     writeHead(res, status),
     () => body,
-    end(res),
-  ])();
+    end(res)
+  )();
 
-export const sendCertificate = ({ res, nextNonce, certificates, url, contentType }) =>
-  pipe(certificates, [
-    callProp("get", url),
-    (body) =>
-      sendWithNonce({
-        res,
-        nextNonce,
-        status: 200,
-        body,
-        contentType: contentType ?? "application/pem-certificate-chain",
-      }),
-  ]);
+export const sendCertificate = ({
+  res,
+  nextNonce,
+  certificates,
+  url,
+  contentType,
+}) =>
+  pipe(certificates, callProp("get", url), (body) =>
+    sendWithNonce({
+      res,
+      nextNonce,
+      status: 200,
+      body,
+      contentType: contentType ?? "application/pem-certificate-chain",
+    })
+  );

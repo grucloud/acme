@@ -19,7 +19,8 @@ import {
   readCert,
 } from "./store.js";
 
-const { all, and, assign, get, map, not, pipe, switchCase, tap, tryCatch } = rubico;
+const { all, and, assign, get, map, not, pipe, switchCase, tap, tryCatch } =
+  rubico;
 
 const CHALLENGE_PREFIX = "/.well-known/acme-challenge/";
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -44,101 +45,124 @@ const closeHttpServer = switchCase([
   Boolean,
   (server) =>
     new Promise((resolveClose) =>
-      pipe(server, [tap(callProp("closeAllConnections")), tap(callProp("close", resolveClose))]),
+      pipe(
+        server,
+        tap(callProp("closeAllConnections")),
+        tap(callProp("close", resolveClose))
+      )
     ),
   () => undefined,
 ]);
 
 const handleChallengeRequest = (challenges) => (req, res) =>
-  pipe(req, [
+  pipe(
+    req,
     get("url"),
     switchCase([
       callProp("startsWith", CHALLENGE_PREFIX),
-      pipe([
+      pipe(
         callProp("slice", CHALLENGE_PREFIX.length),
         (token) => challenges.get(token),
         switchCase([
           Boolean,
-          pipe([
+          pipe(
             tap(() => res.writeHead(200, { "Content-Type": "text/plain" })),
-            end(res),
-          ]),
+            end(res)
+          ),
           () =>
-            pipe(res, [
+            pipe(
+              res,
               tap(callProp("writeHead", 404, { "Content-Type": "text/plain" })),
-              tap(callProp("end", "Not found")),
-            ]),
-        ]),
-      ]),
-      pipe([
+              tap(callProp("end", "Not found"))
+            ),
+        ])
+      ),
+      pipe(
         prepend(`https://${req.headers.host}`),
         (location) => ({ Location: location }),
         writeHead(res, 301),
-        callProp("end"),
-      ]),
-    ]),
-  ]);
+        callProp("end")
+      ),
+    ])
+  );
 
 // Starts an HTTP server answering /.well-known/acme-challenge/<token> and redirecting other traffic to HTTPS
 export const startChallengeHttpServer = ({ port = 80 } = {}) =>
-  pipe([
+  pipe(
     handleChallengeRequest,
     createHttpServer,
     tap(callProp("listen", port)),
-    tap((server) => once(server, "listening")),
-  ]);
-
-const checkAndRenewFor = ({ certPath, renew, key, renewBeforeDays }) => (onRenew = identity) =>
-  pipe(
-    { certPath, renew },
-    [
-      switchCase([
-        pipe([get("certPath"), readCert, isCertFresh(renewBeforeDays)]),
-        () => false,
-        pipe([
-          loadOrRenewCertificate({ renewBeforeDays }),
-          tap((nextCert) => onRenew({ key, cert: nextCert })),
-          () => true,
-        ]),
-      ]),
-    ],
+    tap((server) => once(server, "listening"))
   );
 
-const buildManagedHandle = ({ certPath, domainKey, certificate, httpServer, renew, renewBeforeDays, checkIntervalMs, onError }) =>
+const checkAndRenewFor =
+  ({ certPath, renew, key, renewBeforeDays }) =>
+  (onRenew = identity) =>
+    pipe(
+      { certPath, renew },
+      switchCase([
+        pipe(get("certPath"), readCert, isCertFresh(renewBeforeDays)),
+        () => false,
+        pipe(
+          loadOrRenewCertificate({ renewBeforeDays }),
+          tap((nextCert) => onRenew({ key, cert: nextCert })),
+          () => true
+        ),
+      ])
+    );
+
+const buildManagedHandle = ({
+  certPath,
+  domainKey,
+  certificate,
+  httpServer,
+  renew,
+  renewBeforeDays,
+  checkIntervalMs,
+  onError,
+}) =>
   pipe(
     domainKey,
-    [
-      all({
-        key: exportPrivatePem,
-        state: () => ({ timer: undefined }),
-      }),
-      assign({
-        checkAndRenew: ({ key }) => checkAndRenewFor({ certPath, renew, key, renewBeforeDays }),
-      }),
-      all({
-        key: get("key"),
-        cert: () => certificate,
-        httpServer: () => httpServer,
-        checkAndRenew: get("checkAndRenew"),
-        startRenewal: ({ state, checkAndRenew }) => (onRenew) =>
-          pipe([
+    all({
+      key: exportPrivatePem,
+      state: () => ({ timer: undefined }),
+    }),
+    assign({
+      checkAndRenew: ({ key }) =>
+        checkAndRenewFor({ certPath, renew, key, renewBeforeDays }),
+    }),
+    all({
+      key: get("key"),
+      cert: () => certificate,
+      httpServer: () => httpServer,
+      checkAndRenew: get("checkAndRenew"),
+      startRenewal:
+        ({ state, checkAndRenew }) =>
+        (onRenew) =>
+          pipe(
             tap(() => clearInterval(state.timer)),
             () =>
               setInterval(
-                () => pipe({ onRenew }, [tryCatch(pipe([get("onRenew"), checkAndRenew]), onError)]),
-                checkIntervalMs,
+                () =>
+                  pipe(
+                    { onRenew },
+                    tryCatch(pipe(get("onRenew"), checkAndRenew), onError)
+                  ),
+                checkIntervalMs
               ),
             tap(callProp("unref")),
-            tap((timer) => (state.timer = timer)),
-          ])(),
-        stop: ({ state }) => () =>
-          pipe(state, [
+            tap((timer) => (state.timer = timer))
+          )(),
+      stop:
+        ({ state }) =>
+        () =>
+          pipe(
+            state,
             tap((s) => clearInterval(s.timer)),
             tap((s) => (s.timer = undefined)),
-            () => closeHttpServer(httpServer),
-          ]),
-      }),
-    ],
+            () => closeHttpServer(httpServer)
+          ),
+    })
   );
 
 // Provisions, persists, and schedules renewal for an ACME certificate
@@ -164,49 +188,66 @@ export const manageCertificate = ({
 }) =>
   pipe(
     { domains, contact },
-    [
-      assign({
-        challenges: () => new Map(),
-        domains: pipe([get("domains"), validateList("domains")]),
-        contact: pipe([get("contact"), validateList("contact"), map(toContactUri)]),
-        stateDir: () => ensureStateDir(stateDir),
-      }),
-      assign({
-        accountKey: pipe([get("stateDir"), joinIn("account.key.pem"), loadOrCreateKey(generateAccountKey)]),
-        domainKey: pipe([
-          get("stateDir"),
-          joinIn("privkey.pem"),
-          loadOrCreateKey(() => generateDomainKey({ type: "ec", namedCurve: "P-384" })),
-        ]),
-        accountPath: pipe([get("stateDir"), joinIn("account.json")]),
-        certPath: pipe([get("stateDir"), joinIn("fullchain.pem")]),
-      }),
-      assign({
-        httpServer: switchCase([
-          () => Boolean(onChallenge),
-          () => null,
-          pipe([get("challenges"), startChallengeHttpServer({ port: httpPort })]),
-        ]),
-      }),
-      assign({
-        client: () =>
-          createAcmeClient({
-            directoryUrl,
-            fetch,
-            pollIntervalMs,
-            maxPollAttempts,
-            timeoutMs,
-            maxRetryDelayMs,
-            maxResponseBytes,
-            allowInsecureHttp,
-          }),
-      }),
-      assign({
-        account: ({ accountPath, client, accountKey, contact: contactUris }) =>
-          pipe(accountPath, [loadOrCreateAccount({ client, accountKey, contact: contactUris })]),
-      }),
-      assign({
-        renew: ({ client, accountKey, account, domainKey, challenges, domains: domainList }) => () =>
+    assign({
+      challenges: () => new Map(),
+      domains: pipe(get("domains"), validateList("domains")),
+      contact: pipe(get("contact"), validateList("contact"), map(toContactUri)),
+      stateDir: () => ensureStateDir(stateDir),
+    }),
+    assign({
+      accountKey: pipe(
+        get("stateDir"),
+        joinIn("account.key.pem"),
+        loadOrCreateKey(generateAccountKey)
+      ),
+      domainKey: pipe(
+        get("stateDir"),
+        joinIn("privkey.pem"),
+        loadOrCreateKey(() =>
+          generateDomainKey({ type: "ec", namedCurve: "P-384" })
+        )
+      ),
+      accountPath: pipe(get("stateDir"), joinIn("account.json")),
+      certPath: pipe(get("stateDir"), joinIn("fullchain.pem")),
+    }),
+    assign({
+      httpServer: switchCase([
+        () => Boolean(onChallenge),
+        () => null,
+        pipe(get("challenges"), startChallengeHttpServer({ port: httpPort })),
+      ]),
+    }),
+    assign({
+      client: () =>
+        createAcmeClient({
+          directoryUrl,
+          fetch,
+          pollIntervalMs,
+          maxPollAttempts,
+          timeoutMs,
+          maxRetryDelayMs,
+          maxResponseBytes,
+          allowInsecureHttp,
+        }),
+    }),
+    assign({
+      account: ({ accountPath, client, accountKey, contact: contactUris }) =>
+        pipe(
+          accountPath,
+          loadOrCreateAccount({ client, accountKey, contact: contactUris })
+        ),
+    }),
+    assign({
+      renew:
+        ({
+          client,
+          accountKey,
+          account,
+          domainKey,
+          challenges,
+          domains: domainList,
+        }) =>
+        () =>
           client.obtainCertificate({
             accountKey,
             accountUrl: account.url,
@@ -215,25 +256,24 @@ export const manageCertificate = ({
             challengeType,
             onChallenge:
               onChallenge ??
-              (({ token, keyAuthorization }) => challenges.set(token, keyAuthorization)),
+              (({ token, keyAuthorization }) =>
+                challenges.set(token, keyAuthorization)),
             onChallengeCleanup:
-              onChallengeCleanup ??
-              (({ token }) => challenges.delete(token)),
+              onChallengeCleanup ?? (({ token }) => challenges.delete(token)),
           }),
-      }),
-      assign({
-        certificate: loadOrRenewCertificate({ renewBeforeDays }),
-      }),
-      ({ certPath, domainKey, certificate, httpServer, renew }) =>
-        buildManagedHandle({
-          certPath,
-          domainKey,
-          certificate,
-          httpServer,
-          renew,
-          renewBeforeDays,
-          checkIntervalMs,
-          onError,
-        }),
-    ],
+    }),
+    assign({
+      certificate: loadOrRenewCertificate({ renewBeforeDays }),
+    }),
+    ({ certPath, domainKey, certificate, httpServer, renew }) =>
+      buildManagedHandle({
+        certPath,
+        domainKey,
+        certificate,
+        httpServer,
+        renew,
+        renewBeforeDays,
+        checkIntervalMs,
+        onError,
+      })
   );

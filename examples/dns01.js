@@ -14,17 +14,33 @@ import {
   LETS_ENCRYPT_STAGING,
 } from "../index.js";
 
-const { all, and, assign, eq, filter, get, map, not, pipe, switchCase, tap, tryCatch } = rubico;
+const {
+  all,
+  and,
+  assign,
+  eq,
+  filter,
+  get,
+  map,
+  not,
+  pipe,
+  switchCase,
+  tap,
+  tryCatch,
+} = rubico;
 
 const joinIn = (name) => (dir) => join(dir, name);
-const writeText = (content, options = "utf8") => (filePath) => writeFile(filePath, content, options);
+const writeText =
+  (content, options = "utf8") =>
+  (filePath) =>
+    writeFile(filePath, content, options);
 
-const parseList = pipe([
+const parseList = pipe(
   switchCase([Boolean, identity, () => ""]),
   callProp("split", ","),
   map(callProp("trim")),
-  filter(Boolean),
-]);
+  filter(Boolean)
+);
 
 const toContactUri = switchCase([
   callProp("includes", ":"),
@@ -38,7 +54,7 @@ const requireList = (name) =>
       not(isEmpty),
       identity,
       () => assert(false, new Error(`${name} is required.`)),
-    ]),
+    ])
   );
 
 // Replace these hooks with your DNS provider API (Cloudflare, Route53, etc.)
@@ -51,18 +67,18 @@ const deleteTxtRecord = ({ domain }) =>
 const writeIssuedFiles = ({ outDir, domainKey, issued }) =>
   pipe(
     outDir,
-    [
-      tap((dir) => mkdir(dir, { recursive: true })),
-      all([
-        pipe([joinIn("fullchain.pem"), writeText(issued.certificate)]),
-        (dir) =>
-          pipe(domainKey, [
-            get("privateKey"),
-            callProp("export", { type: "pkcs8", format: "pem" }),
-            (pem) => pipe(dir, [joinIn("privkey.pem"), writeText(pem, { mode: 0o600 })]),
-          ]),
-      ]),
-    ],
+    tap((dir) => mkdir(dir, { recursive: true })),
+    all([
+      pipe(joinIn("fullchain.pem"), writeText(issued.certificate)),
+      (dir) =>
+        pipe(
+          domainKey,
+          get("privateKey"),
+          callProp("export", { type: "pkcs8", format: "pem" }),
+          (pem) =>
+            pipe(dir, joinIn("privkey.pem"), writeText(pem, { mode: 0o600 }))
+        ),
+    ])
   );
 
 export const issueDns01Cert = ({
@@ -75,66 +91,68 @@ export const issueDns01Cert = ({
 }) =>
   pipe(
     { domains, contact, outDir },
-    [
-      assign({
-        domains: pipe([get("domains"), requireList("domains")]),
-        contact: pipe([get("contact"), requireList("contact"), map(toContactUri)]),
-        outDir: pipe([get("outDir"), resolve]),
-        accountKey: generateAccountKey,
-        domainKey: () => generateDomainKey({ type: "ec", namedCurve: "P-384" }),
-        client: () => createAcmeClient({ directoryUrl }),
-      }),
-      assign({
-        account: ({ client, accountKey, contact: contactUris }) =>
-          client.createAccount({
-            accountKey,
-            contact: contactUris,
-            termsOfServiceAgreed: true,
-          }),
-      }),
-      assign({
-        issued: ({ client, accountKey, account, domainKey, domains: domainList }) =>
-          client.obtainCertificate({
-            accountKey,
-            accountUrl: account.url,
-            domains: domainList,
-            domainKey,
-            challengeType: "dns-01",
-            onChallenge,
-            onChallengeCleanup,
-          }),
-      }),
-      tap(writeIssuedFiles),
-      tap(({ outDir: dir }) => console.log(`Certificate written to ${dir}/fullchain.pem`)),
-      get("issued"),
-    ],
+    assign({
+      domains: pipe(get("domains"), requireList("domains")),
+      contact: pipe(get("contact"), requireList("contact"), map(toContactUri)),
+      outDir: pipe(get("outDir"), resolve),
+      accountKey: generateAccountKey,
+      domainKey: () => generateDomainKey({ type: "ec", namedCurve: "P-384" }),
+      client: () => createAcmeClient({ directoryUrl }),
+    }),
+    assign({
+      account: ({ client, accountKey, contact: contactUris }) =>
+        client.createAccount({
+          accountKey,
+          contact: contactUris,
+          termsOfServiceAgreed: true,
+        }),
+    }),
+    assign({
+      issued: ({
+        client,
+        accountKey,
+        account,
+        domainKey,
+        domains: domainList,
+      }) =>
+        client.obtainCertificate({
+          accountKey,
+          accountUrl: account.url,
+          domains: domainList,
+          domainKey,
+          challengeType: "dns-01",
+          onChallenge,
+          onChallengeCleanup,
+        }),
+    }),
+    tap(writeIssuedFiles),
+    tap(({ outDir: dir }) =>
+      console.log(`Certificate written to ${dir}/fullchain.pem`)
+    ),
+    get("issued")
   );
 
 pipe(
   process.argv,
-  [
-    get(1),
-    tap.if(
-      and([Boolean, pipe([resolve, eq(identity, fileURLToPath(import.meta.url))])]),
-      () =>
-        pipe(
-          process.env,
-          [
-            all({
-              domains: pipe([get("ACME_DOMAINS", ""), parseList]),
-              contact: pipe([get("ACME_CONTACT", ""), parseList]),
-              directoryUrl: get("ACME_DIRECTORY_URL", LETS_ENCRYPT_STAGING),
-              outDir: get("ACME_OUT_DIR", "./certs"),
-            }),
-            tryCatch(
-              issueDns01Cert,
-              pipe([
-                tap((error) => console.error(error.message)),
-                () => (process.exitCode = 1),
-              ]),
-            ),
-          ],
-        ),
-    ),
-  ],
+  get(1),
+  tap.if(
+    and([Boolean, pipe(resolve, eq(identity, fileURLToPath(import.meta.url)))]),
+    () =>
+      pipe(
+        process.env,
+        all({
+          domains: pipe(get("ACME_DOMAINS", ""), parseList),
+          contact: pipe(get("ACME_CONTACT", ""), parseList),
+          directoryUrl: get("ACME_DIRECTORY_URL", LETS_ENCRYPT_STAGING),
+          outDir: get("ACME_OUT_DIR", "./certs"),
+        }),
+        tryCatch(
+          issueDns01Cert,
+          pipe(
+            tap((error) => console.error(error.message)),
+            () => (process.exitCode = 1)
+          )
+        )
+      )
+  )
 );

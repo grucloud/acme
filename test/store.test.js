@@ -38,7 +38,7 @@ const makeSelfSignedCertPem = (days) =>
       "-subj",
       "/CN=store.example",
     ],
-    { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+    { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }
   );
 
 test("ensureStateDir validates input and creates state directory with 0o700 permissions", (context) =>
@@ -47,33 +47,43 @@ test("ensureStateDir validates input and creates state directory with 0o700 perm
       () => assert.rejects(() => ensureStateDir(""), /stateDir is required/),
       () => assert.rejects(() => ensureStateDir(null), /stateDir is required/),
     ],
-    [
-      all,
-      () => pipe("acme-store-dir-", [makeTempDir(context)]),
-      joinIn("nested"),
-      joinIn("acme"),
-      (target) =>
-        pipe(target, [
-          ensureStateDir,
-          tap((resolved) => assert.equal(resolved, target)),
-          stat,
-          tap((info) => assert.equal(info.mode & 0o777, 0o700)),
-        ]),
-    ],
+    all,
+    () => pipe("acme-store-dir-", makeTempDir(context)),
+    joinIn("nested"),
+    joinIn("acme"),
+    (target) =>
+      pipe(
+        target,
+        ensureStateDir,
+        tap((resolved) => assert.equal(resolved, target)),
+        stat,
+        tap((info) => assert.equal(info.mode & 0o777, 0o700))
+      )
   ));
 
 test("writeAtomic writes content with requested mode and leaves no .tmp file", (context) =>
-  pipe("acme-store-atomic-", [
+  pipe(
+    "acme-store-atomic-",
     makeTempDir(context),
     joinIn("secret.txt"),
-    tap((filePath) => pipe("atomic-value", [writeAtomic({ path: filePath, mode: 0o600 })])),
-    tap(pipe([(p) => readFile(p, "utf8"), (content) => assert.equal(content, "atomic-value")])),
-    tap(pipe([stat, (info) => assert.equal(info.mode & 0o777, 0o600)])),
-    pipe([append(".tmp"), (tmpPath) => assert.rejects(() => readFile(tmpPath, "utf8"))]),
-  ]));
+    tap((filePath) =>
+      pipe("atomic-value", writeAtomic({ path: filePath, mode: 0o600 }))
+    ),
+    tap(
+      pipe(
+        (p) => readFile(p, "utf8"),
+        (content) => assert.equal(content, "atomic-value")
+      )
+    ),
+    tap(pipe(stat, (info) => assert.equal(info.mode & 0o777, 0o600))),
+    pipe(append(".tmp"), (tmpPath) =>
+      assert.rejects(() => readFile(tmpPath, "utf8"))
+    )
+  ));
 
 test("loadOrCreateKey creates and reloads private keys for both KeyPair and bare KeyObject", (context) =>
-  pipe("acme-store-key-", [
+  pipe(
+    "acme-store-key-",
     makeTempDir(context),
     all({
       dir: identity,
@@ -83,31 +93,58 @@ test("loadOrCreateKey creates and reloads private keys for both KeyPair and bare
     }),
     assign({
       created: ({ pairPath, counters }) =>
-        pipe(pairPath, [loadOrCreateKey(pipe([tap(() => (counters.pairCalls += 1)), () => generateAccountKey()]))]),
+        pipe(
+          pairPath,
+          loadOrCreateKey(
+            pipe(
+              tap(() => (counters.pairCalls += 1)),
+              () => generateAccountKey()
+            )
+          )
+        ),
     }),
     tap(({ counters, pairPath }) =>
-      pipe(pairPath, [
+      pipe(
+        pairPath,
         tap(() => assert.equal(counters.pairCalls, 1)),
         stat,
-        tap((info) => assert.equal(info.mode & 0o777, 0o600)),
-      ]),
+        tap((info) => assert.equal(info.mode & 0o777, 0o600))
+      )
     ),
     assign({
       reloaded: ({ pairPath, counters }) =>
-        pipe(pairPath, [loadOrCreateKey(pipe([tap(() => (counters.pairCalls += 1)), () => generateAccountKey()]))]),
+        pipe(
+          pairPath,
+          loadOrCreateKey(
+            pipe(
+              tap(() => (counters.pairCalls += 1)),
+              () => generateAccountKey()
+            )
+          )
+        ),
     }),
     tap(({ counters }) => assert.equal(counters.pairCalls, 1)),
-    tap(({ created, reloaded }) => assert.equal(exportPrivatePem(reloaded), exportPrivatePem(created))),
+    tap(({ created, reloaded }) =>
+      assert.equal(exportPrivatePem(reloaded), exportPrivatePem(created))
+    ),
     assign({
-      bare: pipe([get("barePath"), loadOrCreateKey(() => generateAccountKey().privateKey)]),
+      bare: pipe(
+        get("barePath"),
+        loadOrCreateKey(() => generateAccountKey().privateKey)
+      ),
     }),
     tap(({ bare, barePath }) =>
-      pipe(barePath, [(p) => readFile(p, "utf8"), (diskPem) => assert.equal(exportPrivatePem(bare), diskPem)]),
-    ),
-  ]));
+      pipe(
+        barePath,
+        (p) => readFile(p, "utf8"),
+        (diskPem) => assert.equal(exportPrivatePem(bare), diskPem)
+      )
+    )
+  ));
 
 test("loadOrCreateAccount registers once, persists { url }, and reloads from disk", (context) =>
-  pipe("acme-store-acct-", [
+  pipe(
+    "acme-store-acct-",
     makeTempDir(context),
     all({
       dir: identity,
@@ -117,43 +154,54 @@ test("loadOrCreateAccount registers once, persists { url }, and reloads from dis
     }),
     assign({
       mockClient: ({ counters }) => ({
-        createAccount: pipe([
+        createAccount: pipe(
           tap(() => (counters.calls += 1)),
           tap((args) => assert.deepEqual(args.contact, [])),
           tap((args) => assert.equal(args.termsOfServiceAgreed, true)),
-          () => ({ url: "https://acme.example/acct/42", account: { status: "valid" } }),
-        ]),
+          () => ({
+            url: "https://acme.example/acct/42",
+            account: { status: "valid" },
+          })
+        ),
       }),
     }),
     assign({
       created: ({ accountPath, mockClient, accountKey }) =>
-        pipe(accountPath, [loadOrCreateAccount({ client: mockClient, accountKey })]),
+        pipe(
+          accountPath,
+          loadOrCreateAccount({ client: mockClient, accountKey })
+        ),
     }),
     tap(({ counters, created, accountPath }) =>
-      pipe(accountPath, [
+      pipe(
+        accountPath,
         tap(() => assert.equal(counters.calls, 1)),
         tap(() => assert.equal(created.url, "https://acme.example/acct/42")),
         stat,
-        tap((info) => assert.equal(info.mode & 0o777, 0o600)),
-      ]),
+        tap((info) => assert.equal(info.mode & 0o777, 0o600))
+      )
     ),
     assign({
       reloaded: ({ accountPath, mockClient, accountKey }) =>
-        pipe(accountPath, [
+        pipe(
+          accountPath,
           loadOrCreateAccount({
             client: mockClient,
             accountKey,
             contact: ["mailto:ops@store.example"],
             termsOfServiceAgreed: true,
-          }),
-        ]),
+          })
+        ),
     }),
     tap(({ counters }) => assert.equal(counters.calls, 1)),
-    tap(({ reloaded }) => assert.deepEqual(reloaded, { url: "https://acme.example/acct/42" })),
-  ]));
+    tap(({ reloaded }) =>
+      assert.deepEqual(reloaded, { url: "https://acme.example/acct/42" })
+    )
+  ));
 
 test("readCert, isCertFresh, and loadOrRenewCertificate manage certificate lifecycle", (context) =>
-  pipe("acme-store-cert-", [
+  pipe(
+    "acme-store-cert-",
     makeTempDir(context),
     all({
       certPath: joinIn("fullchain.pem"),
@@ -161,35 +209,42 @@ test("readCert, isCertFresh, and loadOrRenewCertificate manage certificate lifec
       counters: () => ({ renewCalls: 0 }),
     }),
     tap(({ certPath, freshPem }) =>
-      pipe(certPath, [
+      pipe(
+        certPath,
         readCert,
         tap((pem) => assert.equal(pem, "")),
-        () => assert.equal(pipe("", [isCertFresh()]), false),
-        () => assert.equal(pipe("not-a-cert", [isCertFresh()]), false),
-        () => assert.equal(pipe(freshPem, [isCertFresh()]), true),
-        () => assert.equal(pipe(freshPem, [isCertFresh(30)]), true),
-        () => assert.equal(pipe(freshPem, [isCertFresh(120)]), false),
-      ]),
+        () => assert.equal(pipe("", isCertFresh()), false),
+        () => assert.equal(pipe("not-a-cert", isCertFresh()), false),
+        () => assert.equal(pipe(freshPem, isCertFresh()), true),
+        () => assert.equal(pipe(freshPem, isCertFresh(30)), true),
+        () => assert.equal(pipe(freshPem, isCertFresh(120)), false)
+      )
     ),
     assign({
       issued: ({ certPath, freshPem, counters }) =>
         pipe(
           {
             certPath,
-            renew: () => pipe(freshPem, [tap(() => (counters.renewCalls += 1)), (certificate) => ({ certificate })]),
+            renew: () =>
+              pipe(
+                freshPem,
+                tap(() => (counters.renewCalls += 1)),
+                (certificate) => ({ certificate })
+              ),
           },
-          [loadOrRenewCertificate()],
+          loadOrRenewCertificate()
         ),
     }),
     tap(({ counters, issued, freshPem, certPath }) =>
-      pipe(certPath, [
+      pipe(
+        certPath,
         tap(() => assert.equal(counters.renewCalls, 1)),
         tap(() => assert.equal(issued, freshPem)),
         readCert,
         tap((onDisk) => assert.equal(onDisk, freshPem)),
         () => stat(certPath),
-        tap((info) => assert.equal(info.mode & 0o777, 0o644)),
-      ]),
+        tap((info) => assert.equal(info.mode & 0o777, 0o644))
+      )
     ),
     assign({
       reused: ({ certPath, counters }) =>
@@ -197,11 +252,15 @@ test("readCert, isCertFresh, and loadOrRenewCertificate manage certificate lifec
           {
             certPath,
             renew: () =>
-              pipe("should-not-run", [tap(() => (counters.renewCalls += 1)), (certificate) => ({ certificate })]),
+              pipe(
+                "should-not-run",
+                tap(() => (counters.renewCalls += 1)),
+                (certificate) => ({ certificate })
+              ),
           },
-          [loadOrRenewCertificate({ renewBeforeDays: 30 })],
+          loadOrRenewCertificate({ renewBeforeDays: 30 })
         ),
     }),
     tap(({ counters }) => assert.equal(counters.renewCalls, 1)),
-    tap(({ reused, freshPem }) => assert.equal(reused, freshPem)),
-  ]));
+    tap(({ reused, freshPem }) => assert.equal(reused, freshPem))
+  ));
