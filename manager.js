@@ -1,12 +1,23 @@
 import { once } from "node:events";
 import { createServer as createHttpServer } from "node:http";
 import { join } from "node:path";
-import rubico from "rubico";
-import callProp from "rubico/x/callProp.js";
-import identity from "rubico/x/identity.js";
-import isEmpty from "rubico/x/isEmpty.js";
-import prepend from "rubico/x/prepend.js";
-import unless from "rubico/x/unless.js";
+import {
+  all,
+  and,
+  assign,
+  callProp,
+  get,
+  identity,
+  isEmpty,
+  map,
+  not,
+  pipe,
+  prepend,
+  switchCase,
+  tap,
+  tryCatch,
+  unless,
+} from "riocuru";
 import { createAcmeClient, LETS_ENCRYPT_STAGING } from "./client.js";
 import { end, writeHead } from "./http.js";
 import { generateAccountKey, generateDomainKey } from "./crypto.js";
@@ -20,9 +31,6 @@ import {
   readCert,
 } from "./store.js";
 
-const { all, and, assign, get, map, not, pipe, switchCase, tap, tryCatch } =
-  rubico;
-
 const CHALLENGE_PREFIX = "/.well-known/acme-challenge/";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -32,13 +40,11 @@ const joinIn = (name) => (dir) => join(dir, name);
 const toContactUri = unless(callProp("includes", ":"), prepend("mailto:"));
 
 const validateList = (name) =>
-  switchCase([
-    and([Array.isArray, not(isEmpty)]),
-    identity,
-    () => reject(new Error(`${name} is required.`)),
-  ]);
+  switchCase(and([Array.isArray, not(isEmpty)]), identity, () =>
+    reject(new Error(`${name} is required.`))
+  );
 
-const closeHttpServer = switchCase([
+const closeHttpServer = switchCase(
   Boolean,
   (server) =>
     new Promise((resolveClose) =>
@@ -48,19 +54,19 @@ const closeHttpServer = switchCase([
         tap(callProp("close", resolveClose))
       )
     ),
-  () => undefined,
-]);
+  () => undefined
+);
 
 const handleChallengeRequest = (challenges) => (req, res) =>
   pipe(
     req,
     get("url"),
-    switchCase([
+    switchCase(
       callProp("startsWith", CHALLENGE_PREFIX),
       pipe(
         callProp("slice", CHALLENGE_PREFIX.length),
         (token) => challenges.get(token),
-        switchCase([
+        switchCase(
           Boolean,
           pipe(
             tap(() => res.writeHead(200, { "Content-Type": "text/plain" })),
@@ -71,16 +77,16 @@ const handleChallengeRequest = (challenges) => (req, res) =>
               res,
               tap(callProp("writeHead", 404, { "Content-Type": "text/plain" })),
               tap(callProp("end", "Not found"))
-            ),
-        ])
+            )
+        )
       ),
       pipe(
         prepend(`https://${req.headers.host}`),
         (location) => ({ Location: location }),
         writeHead(res, 301),
         callProp("end")
-      ),
-    ])
+      )
+    )
   );
 
 // Starts an HTTP server answering /.well-known/acme-challenge/<token> and redirecting other traffic to HTTPS
@@ -97,15 +103,15 @@ const checkAndRenewFor =
   (onRenew = identity) =>
     pipe(
       { certPath, renew },
-      switchCase([
+      switchCase(
         pipe(get("certPath"), readCert, isCertFresh(renewBeforeDays)),
         () => false,
         pipe(
           loadOrRenewCertificate({ renewBeforeDays }),
           tap((nextCert) => onRenew({ key, cert: nextCert })),
           () => true
-        ),
-      ])
+        )
+      )
     );
 
 const buildManagedHandle = ({
@@ -208,11 +214,11 @@ export const manageCertificate = ({
       certPath: pipe(get("stateDir"), joinIn("fullchain.pem")),
     }),
     assign({
-      httpServer: switchCase([
+      httpServer: switchCase(
         () => Boolean(onChallenge),
         () => null,
-        pipe(get("challenges"), startChallengeHttpServer({ port: httpPort })),
-      ]),
+        pipe(get("challenges"), startChallengeHttpServer({ port: httpPort }))
+      ),
     }),
     assign({
       client: () =>

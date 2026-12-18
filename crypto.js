@@ -7,29 +7,23 @@ import {
 } from "node:crypto";
 import { domainToASCII } from "node:url";
 import { promisify } from "node:util";
-import rubico from "rubico";
-import first from "rubico/x/first.js";
-import append from "rubico/x/append.js";
-import callProp from "rubico/x/callProp.js";
-import identity from "rubico/x/identity.js";
-import isEmpty from "rubico/x/isEmpty.js";
-import isIn from "rubico/x/isIn.js";
-import isObject from "rubico/x/isObject.js";
-import isString from "rubico/x/isString.js";
-import last from "rubico/x/last.js";
-import prepend from "rubico/x/prepend.js";
-import size from "rubico/x/size.js";
-import uniq from "rubico/x/uniq.js";
-import when from "rubico/x/when.js";
-
-const {
+import {
   all,
   and,
+  append,
   assign,
+  callProp,
   eq,
   every,
+  first,
   get,
   gte,
+  identity,
+  isEmpty,
+  isIn,
+  isObject,
+  isString,
+  last,
   lt,
   lte,
   map,
@@ -37,9 +31,13 @@ const {
   or,
   pick,
   pipe,
+  prepend,
+  size,
   switchCase,
   tap,
-} = rubico;
+  uniq,
+  when,
+} from "riocuru";
 
 const TOKEN_RE = /^[A-Za-z0-9_-]+$/;
 const DNS_LABEL_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
@@ -50,9 +48,7 @@ const MIN_RSA_MODULUS_BITS = 3072;
 export const isPlainObject = and([isObject, not(Array.isArray)]);
 
 const assertCond = (predicate, message) =>
-  tap(
-    switchCase([predicate, identity, () => assert(false, new Error(message))])
-  );
+  tap(switchCase(predicate, identity, () => assert(false, new Error(message))));
 
 // Encodes bytes or text as unpadded base64url (RFC 7515 / RFC 8555)
 export const toBase64Url = (input) => Buffer.from(input).toString("base64url");
@@ -78,7 +74,7 @@ export const generateDomainKey = ({
 } = {}) =>
   pipe(
     { type, namedCurve, modulusLength },
-    switchCase([
+    switchCase(
       eq(get("type"), "rsa"),
       pipe(
         assertCond(
@@ -103,8 +99,8 @@ export const generateDomainKey = ({
           generateKeyPairAsync("ec", { namedCurve: curve })
       ),
       ({ type: unsupported }) =>
-        assert(false, new Error(`Unsupported key type: ${unsupported}`)),
-    ])
+        assert(false, new Error(`Unsupported key type: ${unsupported}`))
+    )
   );
 
 // Exports canonical public JWK members in RFC 7638 lexicographical order
@@ -112,13 +108,13 @@ export const publicJwkOf = pipe(
   privateKeyOf,
   createPublicKey,
   callProp("export", { format: "jwk" }),
-  switchCase([
+  switchCase(
     eq(get("kty"), "EC"),
     pick(["crv", "kty", "x", "y"]),
     eq(get("kty"), "RSA"),
     pick(["e", "kty", "n"]),
-    ({ kty }) => assert(false, new Error(`Unsupported JWK key type: ${kty}`)),
-  ])
+    ({ kty }) => assert(false, new Error(`Unsupported JWK key type: ${kty}`))
+  )
 );
 
 // Computes the RFC 7638 SHA-256 JWK thumbprint
@@ -150,21 +146,21 @@ export const dns01Value = pipe(keyAuthorization, sha256Base64Url);
 
 // --- ASN.1 DER primitives & PKCS#10 CSR encoding ---
 
-const encodeLongLength = switchCase([
+const encodeLongLength = switchCase(
   eq(get("remaining"), 0),
   ({ bytes }) => Buffer.from([0x80 | bytes.length, ...bytes]),
   ({ remaining, bytes }) =>
     encodeLongLength({
       remaining: remaining >>> 8,
       bytes: [remaining & 0xff, ...bytes],
-    }),
-]);
+    })
+);
 
-const derLength = switchCase([
+const derLength = switchCase(
   lt(identity, 0x80),
   (length) => Buffer.from([length]),
-  (length) => encodeLongLength({ remaining: length, bytes: [] }),
-]);
+  (length) => encodeLongLength({ remaining: length, bytes: [] })
+);
 
 const wrap = (item) => [item];
 
@@ -248,7 +244,7 @@ const KEY_SPECS = new Map([
   ],
 ]);
 
-const keySpecName = switchCase([
+const keySpecName = switchCase(
   eq(get("asymmetricKeyType"), "rsa"),
   pipe(
     assertCond(
@@ -262,24 +258,23 @@ const keySpecName = switchCase([
   ),
   eq(get("asymmetricKeyType"), "ec"),
   get("asymmetricKeyDetails.namedCurve"),
-  get("asymmetricKeyType"),
-]);
+  get("asymmetricKeyType")
+);
 
 const keySpecOf = pipe(
   keySpecName,
-  switchCase([
+  switchCase(
     (name) => KEY_SPECS.has(name),
     (name) => KEY_SPECS.get(name),
-    (name) =>
-      assert(false, new Error(`Unsupported key type or curve: ${name}`)),
-  ])
+    (name) => assert(false, new Error(`Unsupported key type or curve: ${name}`))
+  )
 );
 
-const jwsSignKey = switchCase([
+const jwsSignKey = switchCase(
   get("spec.isEc"),
   all({ key: get("key"), dsaEncoding: "ieee-p1363" }),
-  get("key"),
-]);
+  get("key")
+);
 
 const jwsSignBytes = (ctx) =>
   pipe(ctx, jwsSignKey, (signKey) => sign(ctx.spec.hash, ctx.data, signKey));
@@ -305,22 +300,22 @@ export const signJws = ({ payload, url, nonce, accountKey, accountUrl }) =>
     assign({ spec: pipe(get("key"), keySpecOf) }),
     assign({ alg: get("spec.jwsAlg") }),
     assign({
-      protectedHeader: switchCase([
+      protectedHeader: switchCase(
         () => Boolean(accountUrl),
         ({ alg }) => ({ alg, nonce, url, kid: accountUrl }),
-        ({ alg, key }) => ({ alg, nonce, url, jwk: publicJwkOf(key) }),
-      ]),
+        ({ alg, key }) => ({ alg, nonce, url, jwk: publicJwkOf(key) })
+      ),
     }),
     assign({
       protectedB64: pipe(get("protectedHeader"), JSON.stringify, toBase64Url),
       payloadB64: () =>
         pipe(
           payload,
-          switchCase([
+          switchCase(
             eq(identity, ""),
             () => "",
-            pipe(JSON.stringify, toBase64Url),
-          ])
+            pipe(JSON.stringify, toBase64Url)
+          )
         ),
     }),
     assign({
@@ -346,16 +341,20 @@ const csrAlgIdOf = (spec) =>
     spec,
     get("csrOid"),
     derOid,
-    switchCase([() => spec.withNull, (oid) => [oid, derNull], (oid) => [oid]]),
+    switchCase(
+      () => spec.withNull,
+      (oid) => [oid, derNull],
+      (oid) => [oid]
+    ),
     derSequence
   );
 
-const wrapBase64 = switchCase([
+const wrapBase64 = switchCase(
   eq(pipe(get("text"), size), 0),
   pipe(get("lines"), callProp("join", "\n")),
   ({ text, lines }) =>
-    wrapBase64({ text: text.slice(64), lines: [...lines, text.slice(0, 64)] }),
-]);
+    wrapBase64({ text: text.slice(64), lines: [...lines, text.slice(0, 64)] })
+);
 
 const derToPem = (label) =>
   pipe(
@@ -391,11 +390,9 @@ const subjectOf = pipe(
   derSequence
 );
 
-const subjectForDomain = switchCase([
-  lte(size, 64),
-  subjectOf,
-  () => derSequence([]),
-]);
+const subjectForDomain = switchCase(lte(size, 64), subjectOf, () =>
+  derSequence([])
+);
 
 const spkiOf = pipe(
   createPublicKey,
@@ -404,7 +401,7 @@ const spkiOf = pipe(
 
 const stripWildcard = when(callProp("startsWith", "*."), callProp("slice", 2));
 
-const toAsciiDomain = switchCase([
+const toAsciiDomain = switchCase(
   callProp("startsWith", "*."),
   pipe(
     callProp("slice", 2),
@@ -421,8 +418,8 @@ const toAsciiDomain = switchCase([
     domainToASCII,
     assertCond(not(isEmpty), "Invalid domain name."),
     callProp("toLowerCase")
-  ),
-]);
+  )
+);
 
 const isValidAsciiDomain = and([
   not(isEmpty),

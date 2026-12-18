@@ -8,45 +8,43 @@ import {
 import { once } from "node:events";
 import { createServer as createHttpServer } from "node:http";
 import { text } from "node:stream/consumers";
-import rubico from "rubico";
-import first from "rubico/x/first.js";
-import append from "rubico/x/append.js";
-import callProp from "rubico/x/callProp.js";
-import identity from "rubico/x/identity.js";
-import isEmpty from "rubico/x/isEmpty.js";
-import isIn from "rubico/x/isIn.js";
-import isString from "rubico/x/isString.js";
-import pluck from "rubico/x/pluck.js";
-import prepend from "rubico/x/prepend.js";
-import unless from "rubico/x/unless.js";
-import when from "rubico/x/when.js";
 import {
-  der,
-  generateAccountKey,
-  isPlainObject,
-  pemToLeafDerBase64Url,
-} from "./crypto.js";
-
-const {
   all,
   and,
+  append,
   assign,
+  callProp,
   eq,
   every,
+  first,
   get,
   gte,
+  identity,
+  isEmpty,
+  isIn,
+  isString,
   lte,
   map,
   not,
   or,
   pick,
   pipe,
+  pluck,
+  prepend,
   set,
   some,
   switchCase,
   tap,
   tryCatch,
-} = rubico;
+  unless,
+  when,
+} from "riocuru";
+import {
+  der,
+  generateAccountKey,
+  isPlainObject,
+  pemToLeafDerBase64Url,
+} from "./crypto.js";
 
 const ACME_ERR = "urn:ietf:params:acme:error:";
 const DEFAULT_HOST = "127.0.0.1";
@@ -92,11 +90,11 @@ const VERIFY_SPECS = new Map([
   ],
 ]);
 const SUPPORTED_ALGS = [...VERIFY_SPECS.keys()];
-const formatHost = switchCase([
+const formatHost = switchCase(
   callProp("includes", ":"),
   pipe(prepend("["), append("]")),
-  identity,
-]);
+  identity
+);
 const hasPrivateJwkField = (jwk) =>
   pipe(
     PRIVATE_JWK_FIELDS,
@@ -129,12 +127,12 @@ const readTlvLength = ({ buf, offset }) =>
   pipe(
     buf,
     callProp("at", offset + 1),
-    switchCase([
+    switchCase(
       eq((lenByte) => lenByte & 0x80, 0),
       (lenByte) => ({ length: lenByte, headerLen: 2 }),
       pipe(
         (lenByte) => lenByte & 0x7f,
-        switchCase([
+        switchCase(
           and([
             gte(identity, 1),
             lte(identity, 4),
@@ -144,10 +142,10 @@ const readTlvLength = ({ buf, offset }) =>
             length: buf.readUIntBE(offset + 2, numBytes),
             headerLen: 2 + numBytes,
           }),
-          failAcme(400, "badCSR", "Malformed DER length in CSR."),
-        ])
-      ),
-    ])
+          failAcme(400, "badCSR", "Malformed DER length in CSR.")
+        )
+      )
+    )
   );
 
 const readTlv = (offset) => (buf) =>
@@ -175,11 +173,11 @@ const readTlv = (offset) => (buf) =>
   );
 
 const assertTag = (expectedTag) =>
-  switchCase([
+  switchCase(
     eq(get("tag"), expectedTag),
     identity,
-    failAcme(400, "badCSR", "Unexpected ASN.1 tag in CSR."),
-  ]);
+    failAcme(400, "badCSR", "Unexpected ASN.1 tag in CSR.")
+  );
 
 const jwkToPublicKey = (key) => createPublicKey({ key, format: "jwk" });
 const spkiToPublicKey = (key) =>
@@ -187,11 +185,11 @@ const spkiToPublicKey = (key) =>
 
 const canonicalJwkOf = pipe(
   callProp("export", { format: "jwk" }),
-  switchCase([
+  switchCase(
     eq(get("kty"), "EC"),
     pick(["crv", "kty", "x", "y"]),
-    pick(["e", "kty", "n"]),
-  ])
+    pick(["e", "kty", "n"])
+  )
 );
 
 const thumbprintOf = pipe(canonicalJwkOf, JSON.stringify, (json) =>
@@ -299,14 +297,14 @@ const caExtensions = () =>
 
 const leafSubjectForDomains = pipe(
   first,
-  switchCase([
+  switchCase(
     and([
       isString,
       pipe((d) => Buffer.byteLength(d, "utf8"), lte(identity, MAX_CN_BYTES)),
     ]),
     nameForCn,
-    () => der.derSequence([]),
-  ])
+    () => der.derSequence([])
+  )
 );
 
 const leafExtensionsForDomains = (domains) =>
@@ -448,17 +446,17 @@ const decodeProtectedHeader = tryCatch(
 const decodeJwsPayload = tryCatch(
   pipe(
     get("payload"),
-    switchCase([
+    switchCase(
       isEmpty,
       () => "",
-      pipe((b64) => Buffer.from(b64, "base64url").toString("utf8"), JSON.parse),
-    ])
+      pipe((b64) => Buffer.from(b64, "base64url").toString("utf8"), JSON.parse)
+    )
   ),
   failAcme(400, "malformed", "Invalid JWS payload.")
 );
 
 const verifyJwsKey = (state) =>
-  switchCase([
+  switchCase(
     and([pipe(get("header.kid"), Boolean), pipe(get("header.jwk"), Boolean)]),
     failAcme(400, "malformed", "JWS header cannot contain both kid and jwk."),
     and([
@@ -483,7 +481,7 @@ const verifyJwsKey = (state) =>
         thumbprint: get("account.thumbprint"),
       })
     ),
-    switchCase([
+    switchCase(
       pipe(get("header.jwk"), and([isPlainObject, not(hasPrivateJwkField)])),
       tryCatch(
         pipe(
@@ -492,16 +490,16 @@ const verifyJwsKey = (state) =>
         ),
         failAcme(400, "badPublicKey", "Invalid JWK in JWS header.")
       ),
-      failAcme(400, "badPublicKey", "JWK must be a public key object."),
-    ]),
-  ]);
+      failAcme(400, "badPublicKey", "JWK must be a public key object.")
+    )
+  );
 
 const verifyJwsSignature = ({ jws, header, publicKey }) =>
   pipe(
     header,
     get("alg"),
     (alg) => VERIFY_SPECS.get(alg),
-    switchCase([
+    switchCase(
       callProp("matchesKey", publicKey),
       (spec) =>
         verify(
@@ -514,8 +512,8 @@ const verifyJwsSignature = ({ jws, header, publicKey }) =>
         400,
         "badPublicKey",
         "JWS key does not match signature algorithm."
-      ),
-    ]),
+      )
+    ),
     unless(Boolean, failAcme(400, "malformed", "Invalid JWS signature."))
   );
 
@@ -583,11 +581,11 @@ const requireAccountOwner = (ownerPath) =>
     failAcme(403, "unauthorized", "Account does not own this resource.")
   );
 
-const requirePostAsGet = switchCase([
+const requirePostAsGet = switchCase(
   eq(get("payload"), ""),
   identity,
-  failAcme(400, "malformed", "Endpoint requires POST-as-GET empty payload."),
-]);
+  failAcme(400, "malformed", "Endpoint requires POST-as-GET empty payload.")
+);
 
 const createNewAccount =
   (state) =>
@@ -613,7 +611,7 @@ const accountResponse = (status) =>
   });
 
 const handleNewAccount = (state) =>
-  switchCase([
+  switchCase(
     get("account"),
     failAcme(400, "malformed", "newAccount requires JWK, not kid."),
     pipe(get("payload"), not(isPlainObject)),
@@ -624,7 +622,7 @@ const handleNewAccount = (state) =>
           state.accountsByThumbprint.get(t)
         ),
       }),
-      switchCase([
+      switchCase(
         get("existing"),
         pipe(get("existing"), accountResponse(200)),
         get("payload.onlyReturnExisting"),
@@ -632,10 +630,10 @@ const handleNewAccount = (state) =>
         pipe(
           assign({ created: createNewAccount(state) }),
           pipe(get("created"), accountResponse(201))
-        ),
-      ])
-    ),
-  ]);
+        )
+      )
+    )
+  );
 
 const createAuthzForIdentifier =
   (state) =>
@@ -751,11 +749,11 @@ const handleNewOrder = (state) =>
       )
   );
 
-const serializeChallenge = switchCase([
+const serializeChallenge = switchCase(
   get("error"),
   pick(["type", "url", "status", "token", "error"]),
-  pick(["type", "url", "status", "token"]),
-]);
+  pick(["type", "url", "status", "token"])
+);
 
 const validateHttp01 =
   (state) =>
@@ -779,25 +777,25 @@ const validateHttp01 =
             url,
             (targetUrl) =>
               state.fetch(targetUrl, { headers: { Host: identifier.value } }),
-            switchCase([
+            switchCase(
               eq(get("status"), 200),
               pipe(
                 callProp("text"),
                 callProp("trim"),
-                switchCase([
+                switchCase(
                   eq(identity, expected),
                   () => ({ ok: true }),
                   (actual) => ({
                     ok: false,
                     detail: `Wrong HTTP-01 response body (${actual.length} bytes).`,
-                  }),
-                ])
+                  })
+                )
               ),
               (response) => ({
                 ok: false,
                 detail: `HTTP-01 responder returned HTTP ${response.status}.`,
-              }),
-            ])
+              })
+            )
           ),
         (err) => ({
           ok: false,
@@ -819,7 +817,7 @@ const setOrderStatus =
 const updateOrderAfterChallenge = (state) =>
   pipe(
     assign({
-      updatedChallenge: switchCase([
+      updatedChallenge: switchCase(
         get("result.ok"),
         pipe(get("challengeEntry.challenge"), set("status", "valid")),
         ({ challengeEntry, result }) =>
@@ -833,8 +831,8 @@ const updateOrderAfterChallenge = (state) =>
                 detail: result.detail,
               }),
             })
-          ),
-      ]),
+          )
+      ),
     }),
     assign({
       updatedChallengeEntry: ({ challengeEntry, updatedChallenge }) =>
@@ -875,14 +873,14 @@ const updateOrderAfterChallenge = (state) =>
             every(
               pipe((p) => state.authzs.get(p), eq(get("authz.status"), "valid"))
             ),
-            switchCase([
+            switchCase(
               Boolean,
               () => setOrderStatus(state)({ orderPath, status: "ready" }),
               unless(
                 () => result.ok,
                 () => setOrderStatus(state)({ orderPath, status: "invalid" })
-              ),
-            ])
+              )
+            )
           )
         )
       )
@@ -1046,7 +1044,7 @@ const handlePostAsGet = (lookup, toResult) =>
   );
 
 const dispatchPost = (state) =>
-  switchCase([
+  switchCase(
     eq(get("pathname"), "/new-account"),
     handleNewAccount(state),
     eq(get("pathname"), "/new-order"),
@@ -1088,8 +1086,8 @@ const dispatchPost = (state) =>
       })
     ),
     ({ pathname }) =>
-      reject(acmeError(404, "malformed", `Unknown ACME endpoint: ${pathname}`)),
-  ]);
+      reject(acmeError(404, "malformed", `Unknown ACME endpoint: ${pathname}`))
+  );
 
 const handlePost =
   (state) =>
@@ -1116,7 +1114,7 @@ const handleRequest = (state) => (req, res) =>
           pathname: ({ req: request }) =>
             new URL(request.url, state.baseUrl).pathname,
         }),
-        switchCase([
+        switchCase(
           and([
             eq(get("req.method"), "GET"),
             eq(get("pathname"), "/directory"),
@@ -1142,8 +1140,8 @@ const handleRequest = (state) => (req, res) =>
                 state,
                 err: acmeError(404, "malformed", `Not found: ${pathname}`),
               })
-            ),
-        ])
+            )
+        )
       ),
       (err, { res: response }) => pipe(response, sendProblem({ state, err }))
     )

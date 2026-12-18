@@ -31,7 +31,7 @@
     "tls",
     "ssl",
     "certificates",
-    "rubico"
+    "riocuru"
   ],
   "repository": {
     "type": "git",
@@ -53,10 +53,10 @@
     "test:coverage": "node --test --experimental-test-coverage --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 --test-coverage-include='*.js' --test-coverage-exclude='test/**' --test-coverage-exclude='examples/**' test/*.test.js"
   },
   "dependencies": {
-    "rubico": "2.24.0"
+    "riocuru": "0.1.1"
   },
   "devDependencies": {
-    "@grucloud/eslint-plugin-rubico": "0.21.0",
+    "eslint-plugin-riocuru": "file:../eslint-plugin-riocuru",
     "eslint": "^10.17.0"
   }
 }

@@ -1,13 +1,30 @@
 import { setTimeout as delay } from "node:timers/promises";
-import rubico from "rubico";
-import callProp from "rubico/x/callProp.js";
-import find from "rubico/x/find.js";
-import identity from "rubico/x/identity.js";
-import isEmpty from "rubico/x/isEmpty.js";
-import isIn from "rubico/x/isIn.js";
-import isString from "rubico/x/isString.js";
-import unless from "rubico/x/unless.js";
-import when from "rubico/x/when.js";
+import {
+  all,
+  and,
+  assign,
+  callProp,
+  eq,
+  find,
+  get,
+  gte,
+  identity,
+  isEmpty,
+  isIn,
+  isString,
+  lte,
+  map,
+  not,
+  or,
+  pick,
+  pipe,
+  set,
+  switchCase,
+  tap,
+  tryCatch,
+  unless,
+  when,
+} from "riocuru";
 import {
   createCsr,
   dns01Value,
@@ -26,24 +43,6 @@ import {
 } from "./http.js";
 
 const { parse: parseDate } = Date;
-const {
-  all,
-  and,
-  assign,
-  eq,
-  get,
-  gte,
-  lte,
-  map,
-  not,
-  or,
-  pick,
-  pipe,
-  set,
-  switchCase,
-  tap,
-  tryCatch,
-} = rubico;
 
 export const LETS_ENCRYPT_PRODUCTION =
   "https://acme-v02.api.letsencrypt.org/directory";
@@ -70,7 +69,7 @@ const isPemCertificate = and([
 const reject = (error) => Promise.reject(error);
 
 const enrichChallenge = (accountKey) =>
-  switchCase([
+  switchCase(
     not(eq(get("token"), undefined)),
     pipe(
       tap(pipe(get("token"), validateToken)),
@@ -80,8 +79,8 @@ const enrichChallenge = (accountKey) =>
         dns01: ({ token }) => dns01Value({ token, accountKey }),
       })
     ),
-    identity,
-  ]);
+    identity
+  );
 
 const enrichAuthorization = (accountKey) =>
   assign({
@@ -117,15 +116,15 @@ const retryDelayMs = ({ defaultMs, maxMs }) =>
   pipe(
     get("retry-after", ""),
     callProp("trim"),
-    switchCase([
+    switchCase(
       isEmpty,
       () => defaultMs,
       pipe(Number, and([Number.isFinite, gte(identity, 0)])),
       (raw) => Number(raw) * 1000,
       pipe(parseDate, Number.isFinite),
       (raw) => Date.parse(raw) - Date.now(),
-      () => defaultMs,
-    ]),
+      () => defaultMs
+    ),
     clampDelay(maxMs)
   );
 
@@ -158,7 +157,7 @@ const pollResourceWith =
     pipe(
       request,
       signedPost,
-      switchCase([
+      switchCase(
         pipe(get("body.status"), isDone),
         get("body"),
         pipe(get("body.status"), isTerminal),
@@ -177,8 +176,8 @@ const pollResourceWith =
               onTerminal,
               attemptsLeft: attemptsLeft - 1,
             })
-        ),
-      ])
+        )
+      )
     );
 
 const challengeInfoOf = (authz) =>
@@ -455,7 +454,7 @@ const buildClient =
             onChallenge,
             onChallengeCleanup,
           }) =>
-            switchCase([
+            switchCase(
               eq(get("status"), "valid"),
               identity,
               pipe(get("status"), isTerminalAuthzStatus),
@@ -466,7 +465,7 @@ const buildClient =
                   authz,
                   get("challenges", []),
                   find(eq(get("type"), challengeType)),
-                  switchCase([
+                  switchCase(
                     Boolean,
                     pipe(
                       challengeInfoOf(authz),
@@ -483,10 +482,10 @@ const buildClient =
                         new Error(
                           `No ${challengeType} challenge offered for ${authz.identifier?.value}.`
                         )
-                      ),
-                  ])
-                ),
-            ]),
+                      )
+                  )
+                )
+            ),
       }),
       assign({
         obtainCertificate:
@@ -552,7 +551,7 @@ const buildClient =
               }),
               assign({ csr: createCsr }),
               assign({
-                finalized: switchCase([
+                finalized: switchCase(
                   eq(get("readyOrder.status"), "valid"),
                   get("readyOrder"),
                   ({ createdOrder, readyOrder, csr }) =>
@@ -562,8 +561,8 @@ const buildClient =
                       finalizeUrl:
                         readyOrder.finalize ?? createdOrder.order.finalize,
                       csr: csr.base64url,
-                    }),
-                ]),
+                    })
+                ),
               }),
               assign({
                 validOrder: ({ createdOrder, finalized }) =>
@@ -645,11 +644,11 @@ export const createAcmeClient = ({
     ),
     all({
       resolvedDirectory: identity,
-      allowedOrigin: switchCase([
+      allowedOrigin: switchCase(
         () => Boolean(directory),
         pipe(get("newNonce"), originOf),
-        () => originOf(directoryUrl),
-      ]),
+        () => originOf(directoryUrl)
+      ),
     }),
     tap(({ resolvedDirectory, allowedOrigin }) =>
       pipe(

@@ -9,7 +9,7 @@ A minimal, security-hardened **RFC 8555 (ACME v2)** client for **Node.js 26+**.
 - **In-process HTTPS certificate management:** Serve `http-01` challenges from memory on port 80 and hot-reload TLS certificates on a running `node:https` server via `server.setSecureContext(...)` with zero downtime.
 - **Full RFC 8555 lifecycle:** directory discovery, account creation/lookup, order creation, `http-01` & `dns-01` challenges, authorization & order polling (`Retry-After` seconds and HTTP-date), pure-Node PKCS#10 CSR generation (`node:crypto` + ASN.1 DER), order finalization, PEM chain download, and certificate revocation (account `kid` or certificate `jwk` key).
 - **Modern cryptography:** ECDSA (`P-384` / `ES384`, `P-521` / `ES512`) and RSA (`>= 3072`-bit / `RS256`) for both JWS requests and PKCS#10 CSRs (phased-out `P-256` and RSA `< 3072` are rejected).
-- **Minimal footprint:** Only one runtime dependency (`rubico`).
+- **Minimal footprint:** Only one runtime dependency (`riocuru`).
 - **Security hardening:**
   - Enforces `https:` (except loopback `127.0.0.1` / `localhost` / `::1` or explicit `allowInsecureHttp: true`), pins all server-returned URLs (`directory`, `Location`, `authorizations`, `challenges`, `finalize`, `certificate`, `kid`) to the directory origin, rejects embedded URL credentials, and sets `redirect: "error"`.
   - Streams response bodies with a configurable `maxResponseBytes` cap (cancelling the stream immediately on overflow) and per-request `AbortSignal.timeout(timeoutMs)`.

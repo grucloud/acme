@@ -6,14 +6,28 @@ import { writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { text } from "node:stream/consumers";
 import { test } from "node:test";
-import rubico from "rubico";
-import isFunction from "rubico/x/isFunction.js";
-import callProp from "rubico/x/callProp.js";
-import identity from "rubico/x/identity.js";
-import prepend from "rubico/x/prepend.js";
-import size from "rubico/x/size.js";
-import unless from "rubico/x/unless.js";
-import when from "rubico/x/when.js";
+import {
+  and,
+  assign,
+  callProp,
+  eq,
+  get,
+  gt,
+  identity,
+  isFunction,
+  lte,
+  map,
+  not,
+  or,
+  pipe,
+  prepend,
+  size,
+  switchCase,
+  tap,
+  tryCatch,
+  unless,
+  when,
+} from "riocuru";
 import { manageCertificate, startChallengeHttpServer } from "../index.js";
 import { end } from "../http.js";
 import {
@@ -27,22 +41,6 @@ import {
   joinIn,
   makeTempDir,
 } from "./helpers.js";
-
-const {
-  and,
-  assign,
-  eq,
-  get,
-  gt,
-  lte,
-  map,
-  not,
-  or,
-  pipe,
-  switchCase,
-  tap,
-  tryCatch,
-} = rubico;
 
 const makeSelfSignedCertPem = (days, cn = "managed.example") =>
   execFileSync(
@@ -105,11 +103,11 @@ const createVerifySignedPost = ({ state }) =>
     tap(({ header }) => assert.ok(state.activeNonces.delete(header.nonce))),
     assign({
       publicKey: ({ header }) =>
-        switchCase([
+        switchCase(
           () => header.kid,
           () => state.accounts.get(header.kid).publicKey,
-          () => createPublicKey({ key: header.jwk, format: "jwk" }),
-        ])(),
+          () => createPublicKey({ key: header.jwk, format: "jwk" })
+        )(),
     }),
     tap(({ jws, header, publicKey }) =>
       assert.equal(
@@ -118,11 +116,11 @@ const createVerifySignedPost = ({ state }) =>
           Buffer.from(`${jws.protected}.${jws.payload}`),
           {
             key: publicKey,
-            dsaEncoding: switchCase([
+            dsaEncoding: switchCase(
               () => header.alg.startsWith("ES"),
               () => "ieee-p1363",
-              () => undefined,
-            ])(),
+              () => undefined
+            )(),
           },
           Buffer.from(jws.signature, "base64url")
         ),
@@ -159,7 +157,7 @@ const createHandlePost =
       req,
       text,
       verifySignedPost,
-      switchCase([
+      switchCase(
         eq(() => req.url, "/new-account"),
         ({ publicKey, payload }) =>
           pipe(
@@ -181,7 +179,7 @@ const createHandlePost =
               })
           ),
         eq(() => req.url, "/new-order"),
-        switchCase([
+        switchCase(
           () => state.failNextOrder,
           pipe(
             tap(() => (state.failNextOrder = false)),
@@ -253,15 +251,15 @@ const createHandlePost =
                   body: order,
                   headers: { Location: orderUrl },
                 })
-            ),
-        ]),
+            )
+        ),
         () => state.authzs.has(url),
         () =>
           pipe(
             url,
             (u) => state.authzs.get(u),
             tap(
-              switchCase([
+              switchCase(
                 eq(get("authz.status"), "processing"),
                 (entry) =>
                   pipe(
@@ -291,8 +289,8 @@ const createHandlePost =
                           "ready")
                     )
                   ),
-                identity,
-              ])
+                identity
+              )
             ),
             (entry) =>
               sendJson(res)({
@@ -346,8 +344,8 @@ const createHandlePost =
             certificates: state.certificates,
             url,
           }),
-        () => sendJson(res)({ status: 404, body: { detail: "Not found" } }),
-      ])
+        () => sendJson(res)({ status: 404, body: { detail: "Not found" } })
+      )
     );
 
 const listenMock = ({ context, state, nextNonce, handlePost }) =>
@@ -358,7 +356,7 @@ const listenMock = ({ context, state, nextNonce, handlePost }) =>
           { req, res },
           assign({ url: () => `${state.baseUrl}${req.url}` }),
           tryCatch(
-            switchCase([
+            switchCase(
               and([
                 eq(get("req.method"), "GET"),
                 eq(get("req.url"), "/directory"),
@@ -369,8 +367,8 @@ const listenMock = ({ context, state, nextNonce, handlePost }) =>
                 eq(get("req.url"), "/new-nonce"),
               ]),
               () => sendNonce({ res, nextNonce }),
-              handlePost,
-            ]),
+              handlePost
+            ),
             (err) =>
               pipe(
                 res,
@@ -495,7 +493,7 @@ test("manageCertificate issues, serves HTTP-01 challenges, reuses, renews, and s
         startMockAcmeForManager(context, {
           certDays: 90,
           verifyChallengeHttp: (token) =>
-            switchCase([
+            switchCase(
               not(() => runtime.challengePort),
               () => "",
               () =>
@@ -507,8 +505,8 @@ test("manageCertificate issues, serves HTTP-01 challenges, reuses, renews, and s
                   (targetUrl) => globalThis.fetch(targetUrl),
                   tap((res) => assert.equal(res.status, 200)),
                   callProp("text")
-                ),
-            ])(),
+                )
+            )(),
         }),
     }),
     assign({

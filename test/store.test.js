@@ -2,9 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
 import { test } from "node:test";
-import rubico from "rubico";
-import append from "rubico/x/append.js";
-import identity from "rubico/x/identity.js";
+import { all, append, assign, get, identity, pipe, tap } from "riocuru";
 import {
   ensureStateDir,
   exportPrivatePem,
@@ -17,8 +15,6 @@ import {
   writeAtomic,
 } from "../index.js";
 import { joinIn, makeTempDir } from "./helpers.js";
-
-const { all, assign, get, pipe, tap } = rubico;
 
 const makeSelfSignedCertPem = (days) =>
   execFileSync(

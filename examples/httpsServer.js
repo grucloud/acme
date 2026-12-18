@@ -2,25 +2,23 @@ import { once } from "node:events";
 import { createServer as createHttpsServer } from "node:https";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import rubico from "rubico";
-import callProp from "rubico/x/callProp.js";
-import identity from "rubico/x/identity.js";
-import unless from "rubico/x/unless.js";
-import { LETS_ENCRYPT_STAGING, manageCertificate } from "../index.js";
-
-const {
+import {
   all,
   and,
   assign,
+  callProp,
   eq,
   filter,
   get,
+  identity,
   map,
   pipe,
   switchCase,
   tap,
   tryCatch,
-} = rubico;
+  unless,
+} from "riocuru";
+import { LETS_ENCRYPT_STAGING, manageCertificate } from "../index.js";
 
 const joinIn = (name) => (dir) => join(dir, name);
 
@@ -99,13 +97,13 @@ pipe(
         all({
           domains: pipe(get("ACME_DOMAINS", ""), parseList),
           contact: pipe(get("ACME_CONTACT", ""), parseList),
-          stateDir: switchCase([
+          stateDir: switchCase(
             get("ACME_STATE_DIR"),
             get("ACME_STATE_DIR"),
             get("STATE_DIRECTORY"),
             pipe(get("STATE_DIRECTORY"), joinIn("acme")),
-            () => "",
-          ]),
+            () => ""
+          ),
           directoryUrl: get("ACME_DIRECTORY_URL", LETS_ENCRYPT_STAGING),
           httpPort: pipe(get("HTTP_PORT", 80), Number),
           httpsPort: pipe(get("HTTPS_PORT", 443), Number),

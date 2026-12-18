@@ -1,30 +1,28 @@
-import rubico from "rubico";
-import callProp from "rubico/x/callProp.js";
-import identity from "rubico/x/identity.js";
-import isEmpty from "rubico/x/isEmpty.js";
-import isIn from "rubico/x/isIn.js";
-import isString from "rubico/x/isString.js";
-import size from "rubico/x/size.js";
-import unless from "rubico/x/unless.js";
-import when from "rubico/x/when.js";
-import { isBase64UrlToken, isPlainObject, signJws } from "./crypto.js";
-
-const {
+import {
   all,
   and,
   assign,
+  callProp,
   eq,
   get,
   gt,
   gte,
+  identity,
+  isEmpty,
+  isIn,
+  isString,
   not,
   or,
   pick,
   pipe,
+  size,
   switchCase,
   tap,
   tryCatch,
-} = rubico;
+  unless,
+  when,
+} from "riocuru";
+import { isBase64UrlToken, isPlainObject, signJws } from "./crypto.js";
 
 const BAD_NONCE_TYPE = "urn:ietf:params:acme:error:badNonce";
 const DEFAULT_TIMEOUT_MS = 30000;
@@ -43,11 +41,11 @@ const isLoopbackHost = isIn(["127.0.0.1", "localhost", "::1", "[::1]"]);
 export const originOf = tryCatch(
   pipe(
     (rawUrl) => new URL(rawUrl),
-    switchCase([
+    switchCase(
       pipe(get("protocol"), isHttpProtocol),
       get("origin"),
-      () => undefined,
-    ])
+      () => undefined
+    )
   ),
   () => undefined
 );
@@ -58,7 +56,7 @@ const hasNoCredentials = and([
 ]);
 
 const urlErrorOf = ({ allowedOrigin }) =>
-  switchCase([
+  switchCase(
     not(hasNoCredentials),
     (parsed) =>
       new Error(
@@ -70,8 +68,8 @@ const urlErrorOf = ({ allowedOrigin }) =>
         `Refusing cross-origin ACME URL ${parsed.href} (expected origin ${allowedOrigin})`
       ),
     (parsed) =>
-      new Error(`Refusing insecure non-HTTPS ACME URL: ${parsed.href}`),
-  ]);
+      new Error(`Refusing insecure non-HTTPS ACME URL: ${parsed.href}`)
+  );
 
 export const validateUrl = ({
   allowedOrigin,
@@ -82,7 +80,7 @@ export const validateUrl = ({
       (rawUrl) => new URL(rawUrl),
       (_err, rawUrl) => reject(new Error(`Invalid ACME URL: ${rawUrl}`))
     ),
-    switchCase([
+    switchCase(
       and([
         hasNoCredentials,
         or([
@@ -98,8 +96,8 @@ export const validateUrl = ({
         or([not(() => allowedOrigin), eq(get("origin"), allowedOrigin)]),
       ]),
       get("href"),
-      pipe(urlErrorOf({ allowedOrigin }), reject),
-    ])
+      pipe(urlErrorOf({ allowedOrigin }), reject)
+    )
   );
 
 const headersOf = pipe(get("headers"), Object.fromEntries);
@@ -110,14 +108,14 @@ const readChunks = ({ reader, maxBytes, chunks = [], total = 0 }) =>
   pipe(
     reader,
     callProp("read"),
-    switchCase([
+    switchCase(
       get("done"),
       () => Buffer.concat(chunks).toString("utf8"),
       pipe(
         get("value"),
         Buffer.from,
         (buf) => ({ buf, nextTotal: total + buf.length }),
-        switchCase([
+        switchCase(
           pipe(get("nextTotal"), gt(identity, maxBytes)),
           () =>
             pipe(reader, cancelReader, () =>
@@ -133,10 +131,10 @@ const readChunks = ({ reader, maxBytes, chunks = [], total = 0 }) =>
               maxBytes,
               chunks: [...chunks, buf],
               total: nextTotal,
-            }),
-        ])
-      ),
-    ])
+            })
+        )
+      )
+    )
   );
 
 const readStreamLimit = (maxBytes) =>
@@ -149,7 +147,7 @@ const readStreamLimit = (maxBytes) =>
   );
 
 const readBodyText = (maxBytes = DEFAULT_MAX_RESPONSE_BYTES) =>
-  switchCase([
+  switchCase(
     pipe(get("body.getReader"), Boolean),
     pipe(get("body"), readStreamLimit(maxBytes)),
     pipe(
@@ -163,15 +161,15 @@ const readBodyText = (maxBytes = DEFAULT_MAX_RESPONSE_BYTES) =>
             )
           )
       )
-    ),
-  ]);
+    )
+  );
 
 const isTextType = or([
   callProp("includes", "application/pem-certificate-chain"),
   callProp("includes", "text/"),
 ]);
 
-const parseBody = switchCase([
+const parseBody = switchCase(
   pipe(get("text"), isEmpty),
   () => null,
   pipe(get("contentType"), callProp("toLowerCase"), isTextType),
@@ -179,16 +177,16 @@ const parseBody = switchCase([
   pipe(
     get("text"),
     tryCatch(JSON.parse, (_err, raw) => raw)
-  ),
-]);
+  )
+);
 
-const normalizeErrorBody = switchCase([
+const normalizeErrorBody = switchCase(
   isPlainObject,
   identity,
   and([isString, not(isEmpty)]),
   (body) => ({ detail: body }),
-  () => ({}),
-]);
+  () => ({})
+);
 
 const acmeErrorOf = ({ status, ...result }) =>
   pipe(
@@ -245,7 +243,7 @@ export const fetchDirectory = ({
     directoryUrl,
     fetchJson({ fetch, timeoutMs, allowInsecureHttp }),
     readResponse(maxResponseBytes),
-    switchCase([
+    switchCase(
       and([get("ok"), pipe(get("body"), isPlainObject)]),
       get("body"),
       not(get("ok")),
@@ -256,8 +254,8 @@ export const fetchDirectory = ({
       () =>
         reject(
           new Error("ACME directory response was not a valid JSON object.")
-        ),
-    ])
+        )
+    )
   );
 
 const requireOrigin = (effectiveOrigin) =>
@@ -282,16 +280,14 @@ const pushNonce = (state) => (nonce) =>
   );
 
 const saveNonce = (state) =>
-  switchCase([
+  switchCase(
     pipe(get("replay-nonce", ""), isEmpty),
     identity,
     pipe(get("replay-nonce"), isBase64UrlToken),
     tap(pipe(get("replay-nonce"), pushNonce(state))),
     () =>
-      reject(
-        new Error("ACME server returned a malformed Replay-Nonce header.")
-      ),
-  ]);
+      reject(new Error("ACME server returned a malformed Replay-Nonce header."))
+  );
 
 const makeFetchFreshNonce =
   ({ directory, fetch, timeoutMs, effectiveOrigin, allowInsecureHttp }) =>
@@ -306,7 +302,7 @@ const makeFetchFreshNonce =
         allowedOrigin: effectiveOrigin,
         allowInsecureHttp,
       }),
-      switchCase([
+      switchCase(
         get("ok"),
         pipe(
           headersOf,
@@ -320,8 +316,8 @@ const makeFetchFreshNonce =
           )
         ),
         (response) =>
-          reject(new Error(`Failed to fetch ACME nonce (${response.status})`)),
-      ])
+          reject(new Error(`Failed to fetch ACME nonce (${response.status})`))
+      )
     );
 
 const makeGetNonce = (cfg) =>
@@ -391,7 +387,7 @@ const runSignedPost =
             clearCachedNonces(cfg.state)
           ),
           tap(pipe(get("headers"), saveNonce(cfg.state))),
-          switchCase([
+          switchCase(
             get("ok"),
             pick(["status", "headers", "body"]),
             and([eq(get("body.type"), BAD_NONCE_TYPE), gt(retries, 0)]),
@@ -405,8 +401,8 @@ const runSignedPost =
                 accept,
                 retries: retries - 1,
               }),
-            pipe(acmeErrorOf, reject),
-          ])
+            pipe(acmeErrorOf, reject)
+          )
         )
     );
 

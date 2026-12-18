@@ -1,13 +1,16 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import rubico from "rubico";
-import callProp from "rubico/x/callProp.js";
-import identity from "rubico/x/identity.js";
-import prepend from "rubico/x/prepend.js";
+import {
+  callProp,
+  eq,
+  identity,
+  pipe,
+  prepend,
+  switchCase,
+  tap,
+} from "riocuru";
 import { end, writeHead } from "../http.js";
-
-const { eq, pipe, switchCase, tap } = rubico;
 
 export const joinIn = (name) => (dir) => join(dir, name);
 
@@ -42,7 +45,7 @@ export const createNextNonce =
 
 export const orderPathFromFinalize = callProp("slice", 0, -"/finalize".length);
 
-const encodeJson = switchCase([eq(identity, null), () => "", JSON.stringify]);
+const encodeJson = switchCase(eq(identity, null), () => "", JSON.stringify);
 
 export const createSendJson =
   ({ nextNonce }) =>

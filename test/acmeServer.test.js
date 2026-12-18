@@ -3,14 +3,25 @@ import { generateKeyPairSync, sign, X509Certificate } from "node:crypto";
 import { once } from "node:events";
 import { createServer as createHttpServer } from "node:http";
 import { test } from "node:test";
-import rubico from "rubico";
-import size from "rubico/x/size.js";
-import prepend from "rubico/x/prepend.js";
-import callProp from "rubico/x/callProp.js";
-import append from "rubico/x/append.js";
-import identity from "rubico/x/identity.js";
-import isString from "rubico/x/isString.js";
-import when from "rubico/x/when.js";
+import {
+  all,
+  append,
+  assign,
+  callProp,
+  eq,
+  get,
+  gt,
+  identity,
+  isString,
+  lt,
+  map,
+  pipe,
+  prepend,
+  size,
+  switchCase,
+  tap,
+  when,
+} from "riocuru";
 import {
   createAcmeClient,
   createAcmeServer,
@@ -25,10 +36,8 @@ import {
 } from "../index.js";
 import { closeHttpServer } from "./helpers.js";
 
-const { all, assign, eq, get, gt, lt, map, pipe, switchCase, tap } = rubico;
-
 const rawPost = (url) =>
-  pipe(switchCase([isString, identity, JSON.stringify]), (serialized) =>
+  pipe(switchCase(isString, identity, JSON.stringify), (serialized) =>
     globalThis.fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/jose+json" },
@@ -58,7 +67,7 @@ const encodeTlv = (tag, content) =>
   pipe(
     content,
     size,
-    switchCase([
+    switchCase(
       lt(identity, 0x80),
       (len) => Buffer.concat([Buffer.from([tag, len]), content]),
       pipe(
@@ -74,8 +83,8 @@ const encodeTlv = (tag, content) =>
           content,
         ],
         Buffer.concat
-      ),
-    ])
+      )
+    )
   );
 
 const checkProblemPost = ({ url, body, expectedStatus, expectedType }) =>
@@ -83,19 +92,19 @@ const checkProblemPost = ({ url, body, expectedStatus, expectedType }) =>
     body,
     rawPost(url),
     tap((res) =>
-      switchCase([
+      switchCase(
         () => expectedStatus,
         () => assert.equal(res.status, expectedStatus),
-        () => res,
-      ])()
+        () => res
+      )()
     ),
     callProp("json"),
     tap((problem) =>
-      switchCase([
+      switchCase(
         () => expectedType,
         () => assert.equal(problem.type, expectedType),
-        () => problem,
-      ])()
+        () => problem
+      )()
     )
   );
 
@@ -104,7 +113,7 @@ test("createAcmeServer covers defaults, GET /new-nonce, 404 routes, and unexpect
     createAcmeServer,
     tap((server) => context.after(() => server.close())),
     tap((server) => assert.ok(Number.isInteger(server.port))),
-    tap((server) => assert.ok(gt(server.port, 0))),
+    tap((server) => assert.ok(gt(server.port, 0)())),
     tap((server) => assert.ok(server.caCertPem.includes("BEGIN CERTIFICATE"))),
     tap(
       pipe(
@@ -323,7 +332,7 @@ const createServerResponder = (modeRef) =>
   createHttpServer((_req, res) =>
     pipe(
       modeRef,
-      switchCase([
+      switchCase(
         eq(get("mode"), "wrong"),
         () =>
           pipe(
@@ -336,8 +345,8 @@ const createServerResponder = (modeRef) =>
             res,
             tap(callProp("writeHead", 500)),
             tap(callProp("end", "error"))
-          ),
-      ])
+          )
+      )
     )
   );
 

@@ -4,16 +4,32 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { text } from "node:stream/consumers";
 import { test } from "node:test";
-import rubico from "rubico";
-import append from "rubico/x/append.js";
-import pluck from "rubico/x/pluck.js";
-import callProp from "rubico/x/callProp.js";
-import find from "rubico/x/find.js";
-import identity from "rubico/x/identity.js";
-import isFunction from "rubico/x/isFunction.js";
-import prepend from "rubico/x/prepend.js";
-import unless from "rubico/x/unless.js";
-import when from "rubico/x/when.js";
+import {
+  and,
+  append,
+  assign,
+  callProp,
+  eq,
+  every,
+  find,
+  forEach,
+  get,
+  gt,
+  gte,
+  identity,
+  isFunction,
+  lt,
+  map,
+  not,
+  or,
+  pipe,
+  pluck,
+  prepend,
+  switchCase,
+  tap,
+  unless,
+  when,
+} from "riocuru";
 import {
   createAcmeClient,
   dns01Value,
@@ -31,24 +47,6 @@ import {
   sendNonce,
   sendWithNonce,
 } from "./helpers.js";
-
-const {
-  and,
-  assign,
-  eq,
-  every,
-  forEach,
-  get,
-  gt,
-  gte,
-  lt,
-  map,
-  not,
-  or,
-  pipe,
-  switchCase,
-  tap,
-} = rubico;
 
 const HASH_BY_ALG = { ES384: "sha384", ES512: "sha512", RS256: "sha256" };
 
@@ -80,17 +78,17 @@ const createVerifyRequestJws =
         ),
       }),
       tap(({ header }) => assert.equal(header.url, expectedUrl)),
-      switchCase([
+      switchCase(
         not(({ header }) => state.activeNonces.delete(header.nonce)),
         () => ({ badNonce: true }),
         pipe(
           assign({
             publicKey: ({ header }) =>
-              switchCase([
+              switchCase(
                 () => header.kid,
                 () => state.accounts.get(header.kid).publicKey,
-                () => createPublicKey({ key: header.jwk, format: "jwk" }),
-              ])(),
+                () => createPublicKey({ key: header.jwk, format: "jwk" })
+              )(),
           }),
           tap(({ jws, header, publicKey }) =>
             pipe(
@@ -105,11 +103,11 @@ const createVerifyRequestJws =
                   Buffer.from(`${jws.protected}.${jws.payload}`),
                   {
                     key: publicKey,
-                    dsaEncoding: switchCase([
+                    dsaEncoding: switchCase(
                       () => header.alg.startsWith("ES"),
                       () => "ieee-p1363",
-                      () => undefined,
-                    ])(),
+                      () => undefined
+                    )(),
                   },
                   Buffer.from(jws.signature, "base64url")
                 ),
@@ -132,19 +130,19 @@ const createVerifyRequestJws =
               )
             ),
           })
-        ),
-      ])
+        )
+      )
     );
 
 const createPollHeaders = ({ retryAfterHeader = "0" }) =>
   pipe(
     () => retryAfterHeader,
     when(isFunction, (value) => value()),
-    switchCase([
+    switchCase(
       eq(identity, ""),
       () => ({}),
-      (value) => ({ "Retry-After": value }),
-    ])
+      (value) => ({ "Retry-After": value })
+    )
   );
 
 const allAuthorized = (state) =>
@@ -204,11 +202,11 @@ const createHandleAuthzPoll =
           tap((entry) => (entry.polls += 1)),
           tap.if(
             gte(get("polls"), pollsBeforeValid),
-            switchCase([
+            switchCase(
               eq(get("authz.identifier.value"), failChallengeFor),
               failAuthorization(failChallengeFor),
-              completeAuthorization({ state, delayOrderReady }),
-            ])
+              completeAuthorization({ state, delayOrderReady })
+            )
           )
         )
       ),
@@ -248,9 +246,9 @@ const createHandleOrderPoll =
       url,
       (u) => state.orders.get(u),
       tap(
-        switchCase([
+        switchCase(
           and([() => delayOrderReady, eq(get("order.status"), "pending")]),
-          switchCase([
+          switchCase(
             allAuthorized(state),
             pipe(
               tap((entry) => (entry.readyPolls += 1)),
@@ -259,12 +257,12 @@ const createHandleOrderPoll =
                 (entry) => (entry.order.status = "ready")
               )
             ),
-            identity,
-          ]),
+            identity
+          ),
           eq(get("order.status"), "processing"),
           pipe(
             tap((entry) => (entry.polls += 1)),
-            switchCase([
+            switchCase(
               () => failOrderOnPoll,
               pipe(
                 tap((entry) => (entry.order.status = "invalid")),
@@ -288,20 +286,20 @@ const createHandleOrderPoll =
                     entry.certUrl,
                     overrideCertificateBody ?? mockCertificate(entry)
                   )
-              ),
-            ])
+              )
+            )
           ),
-          identity,
-        ])
+          identity
+        )
       ),
       (entry) =>
         sendJson(res)({
           status: 200,
-          body: switchCase([
+          body: switchCase(
             () => omitFinalizeOnOrderPoll,
             () => ({ ...entry.order, finalize: undefined }),
-            () => entry.order,
-          ])(),
+            () => entry.order
+          )(),
           headers: pollHeadersOf(),
         })
     );
@@ -324,7 +322,7 @@ const createHandleVerifiedPost =
     handleOrderPoll,
   }) =>
   ({ req, res, url, payload, publicKey }) =>
-    switchCase([
+    switchCase(
       eq(() => req.url, "/new-account"),
       () =>
         pipe(
@@ -347,11 +345,11 @@ const createHandleVerifiedPost =
             sendJson(res)({
               status: 201,
               body: account,
-              headers: switchCase([
+              headers: switchCase(
                 () => omitLocationOn.includes("/new-account"),
                 () => ({}),
-                () => ({ Location: overrideAccountLocation ?? accountUrl }),
-              ])(),
+                () => ({ Location: overrideAccountLocation ?? accountUrl })
+              )(),
             })
         ),
       eq(() => req.url, "/new-order"),
@@ -415,19 +413,19 @@ const createHandleVerifiedPost =
           }),
           assign({
             order: ({ id, orderUrl, authzUrls }) => ({
-              status: switchCase([
+              status: switchCase(
                 () => immediateValidOrder,
                 () => "valid",
-                () => "pending",
-              ])(),
+                () => "pending"
+              )(),
               identifiers: payload.identifiers,
               authorizations: authzUrls,
               finalize: overrideFinalizeUrl ?? `${orderUrl}/finalize`,
-              ...switchCase([
+              ...switchCase(
                 () => immediateValidOrder,
                 () => ({ certificate: `${state.baseUrl}/cert/${id}` }),
-                () => ({}),
-              ])(),
+                () => ({})
+              )(),
             }),
           }),
           tap(({ id }) =>
@@ -455,11 +453,11 @@ const createHandleVerifiedPost =
             sendJson(res)({
               status: 201,
               body: order,
-              headers: switchCase([
+              headers: switchCase(
                 () => omitLocationOn.includes("/new-order"),
                 () => ({}),
-                () => ({ Location: overrideOrderLocation ?? orderUrl }),
-              ])(),
+                () => ({ Location: overrideOrderLocation ?? orderUrl })
+              )(),
             })
         ),
       () => state.authzs.has(url),
@@ -484,7 +482,7 @@ const createHandleVerifiedPost =
           url,
           orderPathFromFinalize,
           (orderUrl) => state.orders.get(orderUrl),
-          switchCase([
+          switchCase(
             not(eq(get("order.status"), "ready")),
             () =>
               sendJson(res)({
@@ -495,12 +493,12 @@ const createHandleVerifiedPost =
                 },
               }),
             pipe(
-              tap(() => assert.ok(gt(payload.csr.length, 20))),
+              tap(() => assert.ok(gt(payload.csr.length, 20)())),
               tap((entry) => (entry.finalized = true)),
               tap((entry) => (entry.order.status = "processing")),
               (entry) => sendJson(res)({ status: 200, body: entry.order })
-            ),
-          ])
+            )
+          )
         ),
       () => state.orders.has(url),
       () => handleOrderPoll({ res, url }),
@@ -525,8 +523,8 @@ const createHandleVerifiedPost =
             type: "urn:ietf:params:acme:error:malformed",
             detail: `Unknown endpoint ${req.url}`,
           },
-        }),
-    ])();
+        })
+    )();
 
 const createHandlePost =
   ({
@@ -541,7 +539,7 @@ const createHandlePost =
       req,
       text,
       (rawBody) => verifyRequestJws({ rawBody, expectedUrl: url }),
-      switchCase([
+      switchCase(
         or([get("badNonce"), () => state.badNonceRemaining.includes(req.url)]),
         pipe(
           tap(() =>
@@ -568,8 +566,8 @@ const createHandlePost =
             })
         ),
         ({ payload, publicKey }) =>
-          handleVerifiedPost({ req, res, url, payload, publicKey }),
-      ])
+          handleVerifiedPost({ req, res, url, payload, publicKey })
+      )
     );
 
 const listenMock = ({
@@ -590,7 +588,7 @@ const listenMock = ({
         pipe(
           { req, res },
           assign({ url: () => `${state.baseUrl}${req.url}` }),
-          switchCase([
+          switchCase(
             () => stallOn.includes(req.url),
             () =>
               setTimeout(
@@ -644,8 +642,8 @@ const listenMock = ({
               eq(get("req.url"), "/new-nonce"),
             ]),
             () => sendNonce({ res, nextNonce, override: injectReplayNonce }),
-            handlePost,
-          ])
+            handlePost
+          )
         )
       ),
     tap(callProp("listen", 0, "127.0.0.1")),
@@ -956,7 +954,7 @@ test("clamps excessive Retry-After delays to maxRetryDelayMs and times out stall
             }),
         }),
         tap(({ result }) => assert.equal(result.order.status, "valid")),
-        tap(({ start }) => assert.ok(lt(Date.now() - start, 500)))
+        tap(({ start }) => assert.ok(lt(Date.now() - start, 500)()))
       ),
     () =>
       pipe(
@@ -1125,7 +1123,7 @@ test(
         }),
     }),
     tap(({ result }) => assert.equal(result.order.status, "valid")),
-    tap(({ start }) => assert.ok(lt(Date.now() - start, 500)))
+    tap(({ start }) => assert.ok(lt(Date.now() - start, 500)()))
   )
 );
 
@@ -1314,11 +1312,11 @@ test(
         createAcmeClient({
           directoryUrl,
           fetch: (url, init) =>
-            switchCase([
+            switchCase(
               gt(() => (runtime.postCount += 1), 12),
               () => Promise.reject(new Error("infinite poll recursion")),
-              () => globalThis.fetch(url, init),
-            ])(),
+              () => globalThis.fetch(url, init)
+            )(),
           pollIntervalMs: 1,
           maxPollAttempts: 0,
         }),

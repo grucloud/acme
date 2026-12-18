@@ -5,10 +5,7 @@ import { writeFile } from "node:fs/promises";
 import { createServer as createHttpsServer } from "node:https";
 import { test } from "node:test";
 import { connect as connectTls } from "node:tls";
-import rubico from "rubico";
-import first from "rubico/x/first.js";
-import append from "rubico/x/append.js";
-import callProp from "rubico/x/callProp.js";
+import { append, assign, callProp, first, get, pipe, tap } from "riocuru";
 import {
   createAcmeClient,
   createAcmeServer,
@@ -19,8 +16,6 @@ import {
   startChallengeHttpServer,
 } from "../index.js";
 import { closeHttpServer, joinIn, makeTempDir } from "./helpers.js";
-
-const { assign, get, pipe, tap } = rubico;
 
 const verifyTlsHandshake = ({ port, servername, ca }) =>
   new Promise((resolveHandshake, rejectHandshake) =>

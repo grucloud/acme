@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import rubico from "rubico";
-import callProp from "rubico/x/callProp.js";
+import { all, callProp, get, pipe, tap } from "riocuru";
 import { generateAccountKey } from "../crypto.js";
 import {
   createTransport,
@@ -9,8 +8,6 @@ import {
   originOf,
   validateUrl,
 } from "../http.js";
-
-const { all, get, pipe, tap } = rubico;
 
 const makeResponseFetch = (response) => () => Promise.resolve(response);
 

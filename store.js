@@ -1,14 +1,22 @@
 import { createPrivateKey, X509Certificate } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import rubico from "rubico";
-import append from "rubico/x/append.js";
-import callProp from "rubico/x/callProp.js";
-import identity from "rubico/x/identity.js";
-import isEmpty from "rubico/x/isEmpty.js";
-import isString from "rubico/x/isString.js";
-
-const { and, get, gt, not, pick, pipe, switchCase, tap, tryCatch } = rubico;
+import {
+  and,
+  append,
+  callProp,
+  get,
+  gt,
+  identity,
+  isEmpty,
+  isString,
+  not,
+  pick,
+  pipe,
+  switchCase,
+  tap,
+  tryCatch,
+} from "riocuru";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -34,11 +42,9 @@ export const writeAtomic =
 
 // Validates and creates the persistent ACME state directory with 0o700 permissions
 export const ensureStateDir = pipe(
-  switchCase([
-    and([isString, not(isEmpty)]),
-    resolve,
-    () => reject(new Error("stateDir is required.")),
-  ]),
+  switchCase(and([isString, not(isEmpty)]), resolve, () =>
+    reject(new Error("stateDir is required."))
+  ),
   tap((dir) => mkdir(dir, { recursive: true, mode: 0o700 }))
 );
 
@@ -99,13 +105,13 @@ export const loadOrRenewCertificate =
     pipe(
       certPath,
       readCert,
-      switchCase([
+      switchCase(
         isCertFresh(renewBeforeDays),
         identity,
         pipe(
           renew,
           get("certificate"),
           tap(writeAtomic({ path: certPath, mode: 0o644 }))
-        ),
-      ])
+        )
+      )
     );

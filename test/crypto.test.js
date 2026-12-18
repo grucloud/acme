@@ -7,9 +7,7 @@ import {
   verify,
 } from "node:crypto";
 import { test } from "node:test";
-import rubico from "rubico";
-import callProp from "rubico/x/callProp.js";
-import keys from "rubico/x/keys.js";
+import { all, assign, callProp, get, keys, map, pipe, tap } from "riocuru";
 import {
   createCsr,
   dns01Value,
@@ -22,8 +20,6 @@ import {
   signJws,
   toBase64Url,
 } from "../index.js";
-
-const { all, assign, get, map, pipe, tap } = rubico;
 
 const decodeJwsHeader = pipe(
   get("protected"),

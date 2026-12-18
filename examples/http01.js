@@ -2,21 +2,30 @@ import assert from "node:assert/strict";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import rubico from "rubico";
-import callProp from "rubico/x/callProp.js";
-import identity from "rubico/x/identity.js";
-import isEmpty from "rubico/x/isEmpty.js";
-import prepend from "rubico/x/prepend.js";
-import unless from "rubico/x/unless.js";
-import when from "rubico/x/when.js";
+import {
+  all,
+  and,
+  assign,
+  callProp,
+  eq,
+  filter,
+  get,
+  identity,
+  isEmpty,
+  map,
+  pipe,
+  prepend,
+  tap,
+  tryCatch,
+  unless,
+  when,
+} from "riocuru";
 import {
   createAcmeClient,
   generateAccountKey,
   generateDomainKey,
   LETS_ENCRYPT_STAGING,
 } from "../index.js";
-
-const { all, and, assign, eq, filter, get, map, pipe, tap, tryCatch } = rubico;
 
 const joinIn = (name) => (dir) => join(dir, name);
 const joinUnder = (dir) => (name) => join(dir, name);
