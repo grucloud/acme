@@ -178,7 +178,7 @@ const completeAuthorization = ({ state, delayOrderReady }) =>
         forEach((challenge) => (challenge.status = "valid"))
       )
     ),
-    (entry) => state.orders.get(entry.orderUrl),
+    pipe(get("orderUrl"), (orderUrl) => state.orders.get(orderUrl)),
     tap.if(
       and([Boolean, not(() => delayOrderReady), allAuthorized(state)]),
       (entry) => (entry.order.status = "ready")
@@ -729,7 +729,9 @@ test(
           domainKey,
           challengeType: "http-01",
           onChallenge: (info) => presented.push(info),
-          onChallengeCleanup: (info) => cleaned.push(info.domain),
+          onChallengeCleanup: pipe(get("domain"), (domain) =>
+            cleaned.push(domain)
+          ),
         }),
     }),
     tap(({ presented }) => assert.equal(presented.length, 2)),
@@ -965,7 +967,9 @@ test("clamps excessive Retry-After delays to maxRetryDelayMs and times out stall
             () => client.createAccount({ accountKey }),
             or([
               eq(get("name"), "TimeoutError"),
-              (err) => /timeout|aborted/i.test(err.message),
+              pipe(get("message"), (message) =>
+                /timeout|aborted/i.test(message)
+              ),
             ])
           )
       )

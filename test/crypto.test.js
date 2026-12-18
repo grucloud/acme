@@ -23,7 +23,7 @@ import {
   toBase64Url,
 } from "../index.js";
 
-const { assign, get, map, pipe, tap } = rubico;
+const { all, assign, get, map, pipe, tap } = rubico;
 
 const decodeJwsHeader = pipe(
   get("protected"),
@@ -119,9 +119,9 @@ test("jwkThumbprint, keyAuthorization, and dns01Value compute RFC 8555 values", 
 
 test("signJws produces valid ES384, RS256, and POST-as-GET signatures", () =>
   pipe(
-    () => ({
-      ecKey: generateAccountKey(),
-      rsaKey: generateDomainKey({ type: "rsa", modulusLength: 3072 }),
+    all({
+      ecKey: generateAccountKey,
+      rsaKey: () => generateDomainKey({ type: "rsa", modulusLength: 3072 }),
     }),
     tap(({ ecKey }) =>
       pipe(
@@ -210,10 +210,10 @@ test("signJws produces valid ES384, RS256, and POST-as-GET signatures", () =>
 
 test("createCsr encodes valid PKCS#10 EC and RSA CSRs verified by openssl", () =>
   pipe(
-    () => [
-      generateDomainKey({ type: "ec", namedCurve: "P-384" }),
-      generateDomainKey({ type: "rsa", modulusLength: 3072 }),
-    ],
+    all([
+      () => generateDomainKey({ type: "ec", namedCurve: "P-384" }),
+      () => generateDomainKey({ type: "rsa", modulusLength: 3072 }),
+    ]),
     map.series(checkEcOrRsaCsr)
   )());
 
@@ -383,9 +383,9 @@ test("createCsr supports P-384 and P-521 EC keys verified by openssl", () =>
 
 test("createCsr normalizes IDN via Punycode, omits CN > 64 chars, and rejects invalid domains", () =>
   pipe(
-    () => ({
-      key: generateDomainKey({ type: "ec", namedCurve: "P-384" }),
-      longDomain: `sub.${"a".repeat(60)}.example.com`,
+    all({
+      key: () => generateDomainKey({ type: "ec", namedCurve: "P-384" }),
+      longDomain: () => `sub.${"a".repeat(60)}.example.com`,
     }),
     tap(({ key }) =>
       pipe(
@@ -430,9 +430,9 @@ test("createCsr consistently returns a Promise", () =>
   pipe(
     generateDomainKey,
     (domainKey) => createCsr({ domains: ["example.com"], domainKey }),
-    tap((csr) => assert.ok(csr.der)),
-    tap((csr) => assert.ok(csr.base64url)),
-    tap((csr) => assert.ok(csr.pem))
+    tap(pipe(get("der"), assert.ok)),
+    tap(pipe(get("base64url"), assert.ok)),
+    tap(pipe(get("pem"), assert.ok))
   )());
 
 test("pemToLeafDerBase64Url rejects corrupt non-base64 content inside PEM markers", () =>

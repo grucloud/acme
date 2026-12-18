@@ -228,8 +228,8 @@ Fetches the ACME directory upfront (unless `directory` is supplied) and returns 
 
 ### Crypto & Low-Level Exports
 
-- `generateAccountKey()` — Generates an EC P-384 key pair.
-- `generateDomainKey({ type, namedCurve, modulusLength })` — Generates EC (`P-384`, `P-521`) or RSA (`>= 3072`) key pair.
+- `generateAccountKey()` — Returns a promise of an EC P-384 key pair.
+- `generateDomainKey({ type, namedCurve, modulusLength })` — Returns a promise of an EC (`P-384`, `P-521`) or RSA (`>= 3072`) key pair. Invalid options throw at once.
 - `createCsr({ domains, domainKey })` — Returns `Promise<{ der, base64url, pem }>`.
 - `signJws({ payload, url, nonce, accountKey, accountUrl })` — Builds a flattened RFC 8555 JWS object.
 - `publicJwkOf(key)`, `jwkThumbprint(key)`, `keyAuthorization({ token, accountKey })`, `dns01Value({ token, accountKey })`, `pemToLeafDerBase64Url(pem)`, `toBase64Url(input)`.

@@ -10,7 +10,7 @@ import {
   validateUrl,
 } from "../http.js";
 
-const { get, pipe, tap } = rubico;
+const { all, get, pipe, tap } = rubico;
 
 const makeResponseFetch = (response) => () => Promise.resolve(response);
 
@@ -129,12 +129,12 @@ test("readStreamLimit handles cancel rejection and stream read errors", () =>
 
 test("createTransport covers getNonce, missing origin, nonce fetch failure, malformed POST nonce, and empty error body", () =>
   pipe(
-    () => ({
-      directory: {
+    all({
+      directory: () => ({
         newNonce: "https://acme.example/new-nonce",
         newAccount: "https://acme.example/new-account",
-      },
-      accountKey: generateAccountKey(),
+      }),
+      accountKey: generateAccountKey,
     }),
     tap(() =>
       assert.rejects(

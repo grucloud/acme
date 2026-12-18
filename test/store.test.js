@@ -130,7 +130,7 @@ test("loadOrCreateKey creates and reloads private keys for both KeyPair and bare
     assign({
       bare: pipe(
         get("barePath"),
-        loadOrCreateKey(() => generateAccountKey().privateKey)
+        loadOrCreateKey(pipe(generateAccountKey, get("privateKey")))
       ),
     }),
     tap(({ bare, barePath }) =>

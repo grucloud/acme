@@ -25,7 +25,7 @@ import {
 } from "../index.js";
 import { closeHttpServer } from "./helpers.js";
 
-const { assign, eq, get, gt, lt, map, pipe, switchCase, tap } = rubico;
+const { all, assign, eq, get, gt, lt, map, pipe, switchCase, tap } = rubico;
 
 const rawPost = (url) =>
   pipe(switchCase([isString, identity, JSON.stringify]), (serialized) =>
@@ -141,10 +141,10 @@ test("createAcmeServer validates JWS envelopes, headers, keys, nonces, and signa
   pipe(
     createAcmeServer,
     tap((server) => context.after(() => server.close())),
-    (acmeServer) => ({
-      acmeServer,
-      key: generateAccountKey(),
-      rsaKey: generateKeyPairSync("rsa", { modulusLength: 3072 }),
+    all({
+      acmeServer: identity,
+      key: generateAccountKey,
+      rsaKey: () => generateKeyPairSync("rsa", { modulusLength: 3072 }),
     }),
     assign({ fresh: pipe(get("acmeServer.directoryUrl"), getFreshNonce) }),
     tap(({ fresh }) =>
@@ -343,11 +343,11 @@ const createServerResponder = (modeRef) =>
 
 test("createAcmeServer handles account, order, HTTP-01 failure, CSR, POST-as-GET, and revocation errors", (context) =>
   pipe(
-    () => ({
-      modeRef: { mode: "wrong" },
-      key: generateAccountKey(),
-      key2: generateAccountKey(),
-      longDomain: `${"a".repeat(60)}.longdomain.example`,
+    all({
+      modeRef: () => ({ mode: "wrong" }),
+      key: generateAccountKey,
+      key2: generateAccountKey,
+      longDomain: () => `${"a".repeat(60)}.longdomain.example`,
     }),
     assign({
       httpServer: ({ modeRef }) => createResponderServer(context, modeRef),

@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import {
   createHash,
   createPublicKey,
-  generateKeyPairSync,
+  generateKeyPair,
   sign,
 } from "node:crypto";
 import { domainToASCII } from "node:url";
+import { promisify } from "node:util";
 import rubico from "rubico";
 import first from "rubico/x/first.js";
 import append from "rubico/x/append.js";
@@ -61,11 +62,15 @@ const sha256Base64Url = pipe(sha256, toBase64Url);
 
 const privateKeyOf = (key) => key?.privateKey ?? key;
 
-// Generates an ECDSA P-384 key pair suitable for an ACME account
-export const generateAccountKey = () =>
-  generateKeyPairSync("ec", { namedCurve: "P-384" });
+// generateKeyPair returning a promise of { publicKey, privateKey }: generating a key, an RSA one above
+// all, takes long enough to hold the event loop
+const generateKeyPairAsync = promisify(generateKeyPair);
 
-// Generates a domain key pair (EC P-384/P-521, or RSA >= 3072)
+// A promise of an ECDSA P-384 key pair suitable for an ACME account
+export const generateAccountKey = () =>
+  generateKeyPairAsync("ec", { namedCurve: "P-384" });
+
+// A promise of a domain key pair (EC P-384/P-521, or RSA >= 3072). Invalid options throw at once.
 export const generateDomainKey = ({
   type = "ec",
   namedCurve = "P-384",
@@ -84,7 +89,7 @@ export const generateDomainKey = ({
           `RSA modulusLength must be an integer >= ${MIN_RSA_MODULUS_BITS}.`
         ),
         ({ modulusLength: length }) =>
-          generateKeyPairSync("rsa", { modulusLength: length })
+          generateKeyPairAsync("rsa", { modulusLength: length })
       ),
       eq(get("type"), "ec"),
       pipe(
@@ -95,7 +100,7 @@ export const generateDomainKey = ({
           )}.`
         ),
         ({ namedCurve: curve }) =>
-          generateKeyPairSync("ec", { namedCurve: curve })
+          generateKeyPairAsync("ec", { namedCurve: curve })
       ),
       ({ type: unsupported }) =>
         assert(false, new Error(`Unsupported key type: ${unsupported}`)),

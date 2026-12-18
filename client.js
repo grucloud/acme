@@ -511,10 +511,7 @@ const buildClient =
             pipe(
               Promise.resolve(domains),
               normalizeDomains,
-              (normalizedDomains) => ({
-                domains: normalizedDomains,
-                domainKey,
-              }),
+              all({ domains: identity, domainKey: () => domainKey }),
               assign({
                 createdOrder: ({ domains: normalized }) =>
                   createOrder({ accountKey, accountUrl, domains: normalized }),
@@ -594,9 +591,9 @@ const buildClient =
                     certificateUrl: validOrder.certificate,
                   }),
               }),
-              ({ certificate, validOrder, csr }) => ({
+              ({ certificate, validOrder, csr, domainKey: key }) => ({
                 certificate,
-                domainKey,
+                domainKey: key,
                 order: validOrder,
                 csr,
               })

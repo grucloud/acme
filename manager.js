@@ -155,7 +155,7 @@ const buildManagedHandle = ({
         () =>
           pipe(
             state,
-            tap((s) => clearInterval(s.timer)),
+            tap(pipe(get("timer"), clearInterval)),
             tap((s) => (s.timer = undefined)),
             () => closeHttpServer(httpServer)
           ),
