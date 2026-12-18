@@ -193,8 +193,8 @@ importers:
         specifier: ^10.17.0
         version: 10.17.0
       eslint-plugin-riocuru:
-        specifier: file:../eslint-plugin-riocuru
-        version: file:../eslint-plugin-riocuru(eslint@10.17.0)
+        specifier: 0.21.0
+        version: 0.21.0(eslint@10.17.0)
 
 packages:
 
@@ -316,8 +316,8 @@ packages:
     resolution: {integrity: sha512-TtpcNJ3XAzx3Gq8sWRzJaVajRs0uVxA2YAkdb1jm2YkPz4G6egUFAyA3n5vtEIZefPk5Wa4UXbKuS5fKkJWdgA==}
     engines: {node: '>=10'}
 
-  eslint-plugin-riocuru@file:../eslint-plugin-riocuru:
-    resolution: {directory: ../eslint-plugin-riocuru, type: directory}
+  eslint-plugin-riocuru@0.21.0:
+    resolution: {integrity: sha512-6qwPxBdV8xvV2tI9gjoCLyqZG0U2xzPgARPwXcclqChGFbAOHU3tOlbfUZnmBe40bMCBImi3NvkTXIr8tP7k3A==}
     engines: {node: '>=26'}
     peerDependencies:
       eslint: '>=8.0.0'
@@ -623,7 +623,7 @@ snapshots:
 
   escape-string-regexp@4.0.0: {}
 
-  eslint-plugin-riocuru@file:../eslint-plugin-riocuru(eslint@10.17.0):
+  eslint-plugin-riocuru@0.21.0(eslint@10.17.0):
     dependencies:
       eslint: 10.17.0
       rubico: 2.24.0
