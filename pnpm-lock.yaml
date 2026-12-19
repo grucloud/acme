@@ -186,8 +186,8 @@ importers:
   .:
     dependencies:
       riocuru:
-        specifier: 0.2.0
-        version: 0.2.0
+        specifier: 0.6.0
+        version: 0.6.0
     devDependencies:
       eslint:
         specifier: ^10.17.0
@@ -474,8 +474,8 @@ packages:
     resolution: {integrity: sha512-+Owyggi9IxT1ePKGafcI87ubSmxol6smwJ+RAHDQlx9+9cPwFWDiKFFCPuWhr9ignlGpZ9vDQLw67N4dcTVFEA==}
     engines: {node: '>=20'}
 
-  riocuru@0.2.0:
-    resolution: {integrity: sha512-qeUNxwPjBQHr/Vh0LSTcFGfsdmiikZZyukfcLoOHWXlSuYLOlUhKd2dNoO+BpgAMt3V0Cw/nIRcHFV/xNiFabg==}
+  riocuru@0.6.0:
+    resolution: {integrity: sha512-VECAucruSwPiM6Nhu7QykxGj9j9UwQ8hlIYV6bUWT/5p+0hhMm3zaxsYYlO2wh7HQka2Ed0olMEL35Kbw/ANxw==}
     engines: {node: '>=22'}
 
   rubico@2.24.0:
@@ -789,7 +789,7 @@ snapshots:
     dependencies:
       hookified: 2.2.0
 
-  riocuru@0.2.0: {}
+  riocuru@0.6.0: {}
 
   rubico@2.24.0: {}
 
