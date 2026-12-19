@@ -50,10 +50,10 @@ export const originOf = tryCatch(
   () => undefined
 );
 
-const hasNoCredentials = and([
+const hasNoCredentials = and(
   pipe(get("username"), isEmpty),
-  pipe(get("password"), isEmpty),
-]);
+  pipe(get("password"), isEmpty)
+);
 
 const urlErrorOf = ({ allowedOrigin }) =>
   switchCase(
@@ -62,7 +62,7 @@ const urlErrorOf = ({ allowedOrigin }) =>
       new Error(
         `Refusing ACME URL with embedded credentials: ${parsed.origin}`
       ),
-    and([() => Boolean(allowedOrigin), not(eq(get("origin"), allowedOrigin))]),
+    and(() => Boolean(allowedOrigin), not(eq(get("origin"), allowedOrigin))),
     (parsed) =>
       new Error(
         `Refusing cross-origin ACME URL ${parsed.href} (expected origin ${allowedOrigin})`
@@ -81,20 +81,20 @@ export const validateUrl = ({
       (_err, rawUrl) => reject(new Error(`Invalid ACME URL: ${rawUrl}`))
     ),
     switchCase(
-      and([
+      and(
         hasNoCredentials,
-        or([
+        or(
           eq(get("protocol"), "https:"),
-          and([
+          and(
             eq(get("protocol"), "http:"),
-            or([
-              () => allowInsecureHttp,
-              pipe(get("hostname"), isLoopbackHost),
-            ]),
-          ]),
-        ]),
-        or([not(() => allowedOrigin), eq(get("origin"), allowedOrigin)]),
-      ]),
+            or(() => allowInsecureHttp, pipe(get("hostname"), isLoopbackHost))
+          )
+        ),
+        or(
+          not(() => allowedOrigin),
+          eq(get("origin"), allowedOrigin)
+        )
+      ),
       get("href"),
       pipe(urlErrorOf({ allowedOrigin }), reject)
     )
@@ -164,10 +164,10 @@ const readBodyText = (maxBytes = DEFAULT_MAX_RESPONSE_BYTES) =>
     )
   );
 
-const isTextType = or([
+const isTextType = or(
   callProp("includes", "application/pem-certificate-chain"),
-  callProp("includes", "text/"),
-]);
+  callProp("includes", "text/")
+);
 
 const parseBody = switchCase(
   pipe(get("text"), isEmpty),
@@ -183,7 +183,7 @@ const parseBody = switchCase(
 const normalizeErrorBody = switchCase(
   isPlainObject,
   identity,
-  and([isString, not(isEmpty)]),
+  and(isString, not(isEmpty)),
   (body) => ({ detail: body }),
   () => ({})
 );
@@ -244,7 +244,7 @@ export const fetchDirectory = ({
     fetchJson({ fetch, timeoutMs, allowInsecureHttp }),
     readResponse(maxResponseBytes),
     switchCase(
-      and([get("ok"), pipe(get("body"), isPlainObject)]),
+      and(get("ok"), pipe(get("body"), isPlainObject)),
       get("body"),
       not(get("ok")),
       (response) =>
@@ -341,10 +341,15 @@ const runSignedPost =
     pipe(
       url,
       requireOrigin(cfg.effectiveOrigin),
-      unless(or([() => useJwk, () => Boolean(accountUrl)]), () =>
-        reject(
-          new Error("accountUrl is required for authenticated ACME requests.")
-        )
+      unless(
+        or(
+          () => useJwk,
+          () => Boolean(accountUrl)
+        ),
+        () =>
+          reject(
+            new Error("accountUrl is required for authenticated ACME requests.")
+          )
       ),
       tap(
         when(
@@ -390,7 +395,7 @@ const runSignedPost =
           switchCase(
             get("ok"),
             pick(["status", "headers", "body"]),
-            and([eq(get("body.type"), BAD_NONCE_TYPE), gt(retries, 0)]),
+            and(eq(get("body.type"), BAD_NONCE_TYPE), gt(retries, 0)),
             () =>
               runSignedPost(cfg)({
                 url: validUrl,

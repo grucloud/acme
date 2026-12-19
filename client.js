@@ -56,15 +56,15 @@ const isTerminalAuthzStatus = isIn([
   "deactivated",
 ]);
 const VALID_REVOCATION_REASONS = [0, 1, 2, 3, 4, 5, 6, 8, 9, 10];
-const isValidRevocationReason = or([
+const isValidRevocationReason = or(
   eq(identity, undefined),
-  isIn(VALID_REVOCATION_REASONS),
-]);
-const isPemCertificate = and([
+  isIn(VALID_REVOCATION_REASONS)
+);
+const isPemCertificate = and(
   isString,
   callProp("includes", "-----BEGIN CERTIFICATE-----"),
-  callProp("includes", "-----END CERTIFICATE-----"),
-]);
+  callProp("includes", "-----END CERTIFICATE-----")
+);
 
 const reject = (error) => Promise.reject(error);
 
@@ -119,7 +119,7 @@ const retryDelayMs = ({ defaultMs, maxMs }) =>
     switchCase(
       isEmpty,
       () => defaultMs,
-      pipe(Number, and([Number.isFinite, gte(identity, 0)])),
+      pipe(Number, and(Number.isFinite, gte(identity, 0))),
       (raw) => Number(raw) * 1000,
       pipe(parseDate, Number.isFinite),
       (raw) => Date.parse(raw) - Date.now(),
@@ -639,7 +639,7 @@ export const createAcmeClient = ({
         allowInsecureHttp,
       })
     ),
-    unless(and([isPlainObject, pipe(get("newNonce"), originOf, Boolean)]), () =>
+    unless(and(isPlainObject, pipe(get("newNonce"), originOf, Boolean)), () =>
       reject(new Error("Invalid ACME directory: missing valid newNonce URL."))
     ),
     all({

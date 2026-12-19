@@ -40,7 +40,7 @@ const joinIn = (name) => (dir) => join(dir, name);
 const toContactUri = unless(callProp("includes", ":"), prepend("mailto:"));
 
 const validateList = (name) =>
-  switchCase(and([Array.isArray, not(isEmpty)]), identity, () =>
+  switchCase(and(Array.isArray, not(isEmpty)), identity, () =>
     reject(new Error(`${name} is required.`))
   );
 

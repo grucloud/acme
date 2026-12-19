@@ -186,15 +186,15 @@ importers:
   .:
     dependencies:
       riocuru:
-        specifier: 0.1.2
-        version: 0.1.2
+        specifier: 0.2.0
+        version: 0.2.0
     devDependencies:
       eslint:
         specifier: ^10.17.0
         version: 10.17.0
       eslint-plugin-riocuru:
-        specifier: 0.21.0
-        version: 0.21.0(eslint@10.17.0)
+        specifier: 0.22.0
+        version: 0.22.0(eslint@10.17.0)
 
 packages:
 
@@ -316,8 +316,8 @@ packages:
     resolution: {integrity: sha512-TtpcNJ3XAzx3Gq8sWRzJaVajRs0uVxA2YAkdb1jm2YkPz4G6egUFAyA3n5vtEIZefPk5Wa4UXbKuS5fKkJWdgA==}
     engines: {node: '>=10'}
 
-  eslint-plugin-riocuru@0.21.0:
-    resolution: {integrity: sha512-6qwPxBdV8xvV2tI9gjoCLyqZG0U2xzPgARPwXcclqChGFbAOHU3tOlbfUZnmBe40bMCBImi3NvkTXIr8tP7k3A==}
+  eslint-plugin-riocuru@0.22.0:
+    resolution: {integrity: sha512-8TQKere+b2QT3rWlLOBZkzNPEaHhSQPS4GoUNbIzK4KAxJB59aQ5uceMpXaRypy+nNwkWuCYP6cidousrzK/yw==}
     engines: {node: '>=26'}
     peerDependencies:
       eslint: '>=8.0.0'
@@ -474,8 +474,9 @@ packages:
     resolution: {integrity: sha512-+Owyggi9IxT1ePKGafcI87ubSmxol6smwJ+RAHDQlx9+9cPwFWDiKFFCPuWhr9ignlGpZ9vDQLw67N4dcTVFEA==}
     engines: {node: '>=20'}
 
-  riocuru@0.1.2:
-    resolution: {integrity: sha512-nI29voZ8CJT2oTbdkH/px3WkA4cI72cGBA35AeO1Po+cJbXg1ojgl0yukzj9Wp83Tchl2Pt8OC1optxjCg2Ndg==}
+  riocuru@0.2.0:
+    resolution: {integrity: sha512-qeUNxwPjBQHr/Vh0LSTcFGfsdmiikZZyukfcLoOHWXlSuYLOlUhKd2dNoO+BpgAMt3V0Cw/nIRcHFV/xNiFabg==}
+    engines: {node: '>=22'}
 
   rubico@2.24.0:
     resolution: {integrity: sha512-/fkOPXjJqzU3yOy3daBYAZfoTLCIoqlPmFM4KHMLkdaQ/n2c32f5/+h6RATlcajazj4BNavw6WzxsLXLYKrp4g==}
@@ -623,7 +624,7 @@ snapshots:
 
   escape-string-regexp@4.0.0: {}
 
-  eslint-plugin-riocuru@0.21.0(eslint@10.17.0):
+  eslint-plugin-riocuru@0.22.0(eslint@10.17.0):
     dependencies:
       eslint: 10.17.0
       rubico: 2.24.0
@@ -788,7 +789,7 @@ snapshots:
     dependencies:
       hookified: 2.2.0
 
-  riocuru@0.1.2: {}
+  riocuru@0.2.0: {}
 
   rubico@2.24.0: {}
 

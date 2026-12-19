@@ -45,7 +45,7 @@ const ALL_DIGITS_RE = /^\d+$/;
 const SUPPORTED_EC_CURVES = ["P-384", "P-521"];
 const MIN_RSA_MODULUS_BITS = 3072;
 
-export const isPlainObject = and([isObject, not(Array.isArray)]);
+export const isPlainObject = and(isObject, not(Array.isArray));
 
 const assertCond = (predicate, message) =>
   tap(switchCase(predicate, identity, () => assert(false, new Error(message))));
@@ -80,7 +80,7 @@ export const generateDomainKey = ({
         assertCond(
           pipe(
             get("modulusLength"),
-            and([Number.isInteger, gte(identity, MIN_RSA_MODULUS_BITS)])
+            and(Number.isInteger, gte(identity, MIN_RSA_MODULUS_BITS))
           ),
           `RSA modulusLength must be an integer >= ${MIN_RSA_MODULUS_BITS}.`
         ),
@@ -120,10 +120,7 @@ export const publicJwkOf = pipe(
 // Computes the RFC 7638 SHA-256 JWK thumbprint
 export const jwkThumbprint = pipe(publicJwkOf, JSON.stringify, sha256Base64Url);
 
-export const isBase64UrlToken = and([
-  isString,
-  (token) => TOKEN_RE.test(token),
-]);
+export const isBase64UrlToken = and(isString, (token) => TOKEN_RE.test(token));
 
 // Validates RFC 8555 challenge token base64url characters to prevent path traversal
 export const validateToken = assertCond(
@@ -280,11 +277,11 @@ const jwsSignBytes = (ctx) =>
   pipe(ctx, jwsSignKey, (signKey) => sign(ctx.spec.hash, ctx.data, signKey));
 
 const validateJwsUrl = assertCond(
-  and([isString, not(isEmpty)]),
+  and(isString, not(isEmpty)),
   "Invalid JWS url."
 );
 const validateJwsPayload = assertCond(
-  or([eq(identity, ""), isPlainObject]),
+  or(eq(identity, ""), isPlainObject),
   "Invalid JWS payload; expected plain object or empty string."
 );
 
@@ -406,7 +403,7 @@ const toAsciiDomain = switchCase(
   pipe(
     callProp("slice", 2),
     assertCond(
-      and([not(isEmpty), not(callProp("includes", "*"))]),
+      and(not(isEmpty), not(callProp("includes", "*"))),
       "Invalid wildcard domain."
     ),
     domainToASCII,
@@ -421,26 +418,30 @@ const toAsciiDomain = switchCase(
   )
 );
 
-const isValidAsciiDomain = and([
+const isValidAsciiDomain = and(
   not(isEmpty),
   lte(size, 253),
   pipe(
     stripWildcard,
     callProp("split", "."),
-    and([
+    and(
       gte(size, 2),
       every((label) => DNS_LABEL_RE.test(label)),
       pipe(
         last,
         not((tld) => ALL_DIGITS_RE.test(tld))
-      ),
-    ])
-  ),
-]);
+      )
+    )
+  )
+);
 
 export const normalizeDomain = pipe(
   assertCond(
-    and([isString, not(isEmpty), not((d) => /\s|\0/.test(d))]),
+    and(
+      isString,
+      not(isEmpty),
+      not((d) => /\s|\0/.test(d))
+    ),
     "Invalid domain name."
   ),
   callProp("toLowerCase"),
@@ -450,7 +451,7 @@ export const normalizeDomain = pipe(
 
 export const normalizeDomains = pipe(
   assertCond(
-    and([Array.isArray, not(isEmpty)]),
+    and(Array.isArray, not(isEmpty)),
     "At least one domain is required to create an order or CSR."
   ),
   map(normalizeDomain),
@@ -503,17 +504,17 @@ const isCanonicalBase64 = (base64) =>
 // Extracts the leaf certificate from a PEM chain and encodes its DER as base64url
 export const pemToLeafDerBase64Url = pipe(
   assertCond(
-    and([
+    and(
       isString,
       callProp("includes", "-----BEGIN CERTIFICATE-----"),
-      callProp("includes", "-----END CERTIFICATE-----"),
-    ]),
+      callProp("includes", "-----END CERTIFICATE-----")
+    ),
     "Invalid PEM certificate."
   ),
   callProp("split", "-----BEGIN CERTIFICATE-----"),
   get(1),
   assertCond(
-    and([isString, callProp("includes", "-----END CERTIFICATE-----")]),
+    and(isString, callProp("includes", "-----END CERTIFICATE-----")),
     "Invalid PEM certificate."
   ),
   callProp("split", "-----END CERTIFICATE-----"),
@@ -521,10 +522,7 @@ export const pemToLeafDerBase64Url = pipe(
   callProp("split", "\n"),
   map(callProp("trim")),
   callProp("join", ""),
-  assertCond(
-    and([not(isEmpty), isCanonicalBase64]),
-    "Invalid PEM certificate."
-  ),
+  assertCond(and(not(isEmpty), isCanonicalBase64), "Invalid PEM certificate."),
   (base64) => Buffer.from(base64, "base64"),
   assertCond(not(isEmpty), "Invalid PEM certificate."),
   toBase64Url

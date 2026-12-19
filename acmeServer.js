@@ -63,10 +63,10 @@ const VERIFY_SPECS = new Map([
     {
       hash: "sha384",
       verifyKey: (key) => ({ key, dsaEncoding: "ieee-p1363" }),
-      matchesKey: and([
+      matchesKey: and(
         eq(get("asymmetricKeyType"), "ec"),
-        eq(get("asymmetricKeyDetails.namedCurve"), "secp384r1"),
-      ]),
+        eq(get("asymmetricKeyDetails.namedCurve"), "secp384r1")
+      ),
     },
   ],
   [
@@ -74,10 +74,10 @@ const VERIFY_SPECS = new Map([
     {
       hash: "sha512",
       verifyKey: (key) => ({ key, dsaEncoding: "ieee-p1363" }),
-      matchesKey: and([
+      matchesKey: and(
         eq(get("asymmetricKeyType"), "ec"),
-        eq(get("asymmetricKeyDetails.namedCurve"), "secp521r1"),
-      ]),
+        eq(get("asymmetricKeyDetails.namedCurve"), "secp521r1")
+      ),
     },
   ],
   [
@@ -133,11 +133,11 @@ const readTlvLength = ({ buf, offset }) =>
       pipe(
         (lenByte) => lenByte & 0x7f,
         switchCase(
-          and([
+          and(
             gte(identity, 1),
             lte(identity, 4),
-            lte((numBytes) => offset + 2 + numBytes, buf.length),
-          ]),
+            lte((numBytes) => offset + 2 + numBytes, buf.length)
+          ),
           (numBytes) => ({
             length: buf.readUIntBE(offset + 2, numBytes),
             headerLen: 2 + numBytes,
@@ -298,10 +298,10 @@ const caExtensions = () =>
 const leafSubjectForDomains = pipe(
   first,
   switchCase(
-    and([
+    and(
       isString,
-      pipe((d) => Buffer.byteLength(d, "utf8"), lte(identity, MAX_CN_BYTES)),
-    ]),
+      pipe((d) => Buffer.byteLength(d, "utf8"), lte(identity, MAX_CN_BYTES))
+    ),
     nameForCn,
     () => der.derSequence([])
   )
@@ -427,12 +427,12 @@ const sendProblem = ({ state, err }) =>
     }),
   });
 
-const isJwsEnvelope = and([
+const isJwsEnvelope = and(
   isPlainObject,
   pipe(get("protected"), isString),
   pipe(get("payload"), isString),
-  pipe(get("signature"), isString),
-]);
+  pipe(get("signature"), isString)
+);
 
 const decodeProtectedHeader = tryCatch(
   pipe(
@@ -457,12 +457,12 @@ const decodeJwsPayload = tryCatch(
 
 const verifyJwsKey = (state) =>
   switchCase(
-    and([pipe(get("header.kid"), Boolean), pipe(get("header.jwk"), Boolean)]),
+    and(pipe(get("header.kid"), Boolean), pipe(get("header.jwk"), Boolean)),
     failAcme(400, "malformed", "JWS header cannot contain both kid and jwk."),
-    and([
+    and(
       pipe(get("header.kid"), not(Boolean)),
-      pipe(get("header.jwk"), not(Boolean)),
-    ]),
+      pipe(get("header.jwk"), not(Boolean))
+    ),
     failAcme(400, "malformed", "JWS header must contain either kid or jwk."),
     pipe(get("header.kid"), Boolean),
     pipe(
@@ -482,7 +482,7 @@ const verifyJwsKey = (state) =>
       })
     ),
     switchCase(
-      pipe(get("header.jwk"), and([isPlainObject, not(hasPrivateJwkField)])),
+      pipe(get("header.jwk"), and(isPlainObject, not(hasPrivateJwkField))),
       tryCatch(
         pipe(
           assign({ publicKey: pipe(get("header.jwk"), jwkToPublicKey) }),
@@ -530,10 +530,9 @@ const parseAndVerifyJws =
       (jws) => ({ jws, requestUrl }),
       assign({ header: pipe(get("jws"), decodeProtectedHeader) }),
       unless(
-        and([
-          pipe(get("header.nonce"), isString),
-          ({ header }) => state.nonces.delete(header.nonce),
-        ]),
+        and(pipe(get("header.nonce"), isString), ({ header }) =>
+          state.nonces.delete(header.nonce)
+        ),
         failAcme(400, "badNonce", "Invalid or expired Replay-Nonce.")
       ),
       unless(
@@ -680,17 +679,17 @@ const createAuthzForIdentifier =
       get("authzUrl")
     );
 
-const isValidIdentifier = and([
+const isValidIdentifier = and(
   isPlainObject,
   eq(get("type"), "dns"),
-  pipe(get("value"), and([isString, not(isEmpty)])),
-]);
+  pipe(get("value"), and(isString, not(isEmpty)))
+);
 
 const handleNewOrder = (state) =>
   pipe(
     requireKidAccount,
     unless(
-      pipe(get("payload.identifiers"), and([Array.isArray, not(isEmpty)])),
+      pipe(get("payload.identifiers"), and(Array.isArray, not(isEmpty))),
       failAcme(400, "malformed", "Order requires non-empty identifiers array.")
     ),
     unless(
@@ -1009,14 +1008,13 @@ const handleRevokeCert = (state) =>
       failAcme(400, "alreadyRevoked", "Certificate has already been revoked.")
     ),
     unless(
-      or([
-        and([
-          get("account"),
-          (ctx) => pipe(ctx, eq(get("certRecord.accountUrl"), ctx.account.url)),
-        ]),
+      or(
+        and(get("account"), (ctx) =>
+          pipe(ctx, eq(get("certRecord.accountUrl"), ctx.account.url))
+        ),
         (ctx) =>
-          pipe(ctx, eq(get("certRecord.publicKeyThumbprint"), ctx.thumbprint)),
-      ]),
+          pipe(ctx, eq(get("certRecord.publicKeyThumbprint"), ctx.thumbprint))
+      ),
       failAcme(
         403,
         "unauthorized",
@@ -1071,10 +1069,10 @@ const dispatchPost = (state) =>
         body: entry.order,
       })
     ),
-    and([
+    and(
       pipe(get("pathname"), callProp("endsWith", FINALIZE_SUFFIX)),
-      pipe(get("pathname"), finalizeOrderPath, (p) => state.orders.has(p)),
-    ]),
+      pipe(get("pathname"), finalizeOrderPath, (p) => state.orders.has(p))
+    ),
     handleFinalize(state),
     pipe(get("pathname"), (p) => state.certsByUrl.has(p)),
     handlePostAsGet(
@@ -1115,10 +1113,7 @@ const handleRequest = (state) => (req, res) =>
             new URL(request.url, state.baseUrl).pathname,
         }),
         switchCase(
-          and([
-            eq(get("req.method"), "GET"),
-            eq(get("pathname"), "/directory"),
-          ]),
+          and(eq(get("req.method"), "GET"), eq(get("pathname"), "/directory")),
           pipe(
             get("res"),
             sendResult({
@@ -1126,10 +1121,10 @@ const handleRequest = (state) => (req, res) =>
               result: { status: 200, body: directoryBodyOf(state) },
             })
           ),
-          and([
+          and(
             pipe(get("req.method"), isIn(["GET", "HEAD"])),
-            eq(get("pathname"), "/new-nonce"),
-          ]),
+            eq(get("pathname"), "/new-nonce")
+          ),
           pipe(get("res"), sendNewNonce(state)),
           eq(get("req.method"), "POST"),
           handlePost(state),

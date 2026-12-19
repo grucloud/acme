@@ -178,7 +178,11 @@ const completeAuthorization = ({ state, delayOrderReady }) =>
     ),
     pipe(get("orderUrl"), (orderUrl) => state.orders.get(orderUrl)),
     tap.if(
-      and([Boolean, not(() => delayOrderReady), allAuthorized(state)]),
+      and(
+        Boolean,
+        not(() => delayOrderReady),
+        allAuthorized(state)
+      ),
       (entry) => (entry.order.status = "ready")
     )
   );
@@ -247,7 +251,7 @@ const createHandleOrderPoll =
       (u) => state.orders.get(u),
       tap(
         switchCase(
-          and([() => delayOrderReady, eq(get("order.status"), "pending")]),
+          and(() => delayOrderReady, eq(get("order.status"), "pending")),
           switchCase(
             allAuthorized(state),
             pipe(
@@ -540,7 +544,7 @@ const createHandlePost =
       text,
       (rawBody) => verifyRequestJws({ rawBody, expectedUrl: url }),
       switchCase(
-        or([get("badNonce"), () => state.badNonceRemaining.includes(req.url)]),
+        or(get("badNonce"), () => state.badNonceRemaining.includes(req.url)),
         pipe(
           tap(() =>
             pipe(
@@ -627,20 +631,17 @@ const listenMock = ({
                     body,
                   })
               ),
-            and([
-              eq(get("req.method"), "GET"),
-              eq(get("req.url"), "/directory"),
-            ]),
+            and(eq(get("req.method"), "GET"), eq(get("req.url"), "/directory")),
             () =>
               sendDirectory({
                 res,
                 baseUrl: state.baseUrl,
                 overrides: overrideDirectory,
               }),
-            and([
+            and(
               eq(get("req.method"), "HEAD"),
-              eq(get("req.url"), "/new-nonce"),
-            ]),
+              eq(get("req.url"), "/new-nonce")
+            ),
             () => sendNonce({ res, nextNonce, override: injectReplayNonce }),
             handlePost
           )
@@ -963,12 +964,12 @@ test("clamps excessive Retry-After delays to maxRetryDelayMs and times out stall
         ({ client, accountKey }) =>
           assert.rejects(
             () => client.createAccount({ accountKey }),
-            or([
+            or(
               eq(get("name"), "TimeoutError"),
               pipe(get("message"), (message) =>
                 /timeout|aborted/i.test(message)
-              ),
-            ])
+              )
+            )
           )
       )
   )());

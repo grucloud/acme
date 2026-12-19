@@ -124,7 +124,7 @@ pipe(
   process.argv,
   get(1),
   tap.if(
-    and([Boolean, pipe(resolve, eq(identity, fileURLToPath(import.meta.url)))]),
+    and(Boolean, pipe(resolve, eq(identity, fileURLToPath(import.meta.url)))),
     () =>
       pipe(
         process.env,

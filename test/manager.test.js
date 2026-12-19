@@ -66,11 +66,16 @@ const makeSelfSignedCertPem = (days, cn = "managed.example") =>
 const waitForErrors = ({ errors, remaining = 40 }) =>
   pipe(
     errors,
-    unless(or([pipe(size, gt(identity, 0)), lte(() => remaining, 0)]), () =>
-      pipe(
-        () => new Promise((r) => setTimeout(r, 10)),
-        () => waitForErrors({ errors, remaining: remaining - 1 })
-      )()
+    unless(
+      or(
+        pipe(size, gt(identity, 0)),
+        lte(() => remaining, 0)
+      ),
+      () =>
+        pipe(
+          () => new Promise((r) => setTimeout(r, 10)),
+          () => waitForErrors({ errors, remaining: remaining - 1 })
+        )()
     )
   );
 
@@ -357,15 +362,15 @@ const listenMock = ({ context, state, nextNonce, handlePost }) =>
           assign({ url: () => `${state.baseUrl}${req.url}` }),
           tryCatch(
             switchCase(
-              and([
+              and(
                 eq(get("req.method"), "GET"),
-                eq(get("req.url"), "/directory"),
-              ]),
+                eq(get("req.url"), "/directory")
+              ),
               () => sendDirectory({ res, baseUrl: state.baseUrl }),
-              and([
+              and(
                 eq(get("req.method"), "HEAD"),
-                eq(get("req.url"), "/new-nonce"),
-              ]),
+                eq(get("req.url"), "/new-nonce")
+              ),
               () => sendNonce({ res, nextNonce }),
               handlePost
             ),
