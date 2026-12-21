@@ -28,6 +28,7 @@ import {
   lte,
   map,
   not,
+  objOf,
   or,
   pick,
   pipe,
@@ -47,7 +48,7 @@ const MIN_RSA_MODULUS_BITS = 3072;
 
 export const isPlainObject = and(isObject, not(Array.isArray));
 
-const assertCond = (predicate, message) =>
+const assertCond = ({ predicate, message }) =>
   tap(switchCase(predicate, identity, () => assert(false, new Error(message))));
 
 // Encodes bytes or text as unpadded base64url (RFC 7515 / RFC 8555)
@@ -77,24 +78,24 @@ export const generateDomainKey = ({
     switchCase(
       eq(get("type"), "rsa"),
       pipe(
-        assertCond(
-          pipe(
+        assertCond({
+          predicate: pipe(
             get("modulusLength"),
             and(Number.isInteger, gte(identity, MIN_RSA_MODULUS_BITS))
           ),
-          `RSA modulusLength must be an integer >= ${MIN_RSA_MODULUS_BITS}.`
-        ),
+          message: `RSA modulusLength must be an integer >= ${MIN_RSA_MODULUS_BITS}.`,
+        }),
         ({ modulusLength: length }) =>
           generateKeyPairAsync("rsa", { modulusLength: length })
       ),
       eq(get("type"), "ec"),
       pipe(
-        assertCond(
-          pipe(get("namedCurve"), isIn(SUPPORTED_EC_CURVES)),
-          `Unsupported EC curve; expected one of ${SUPPORTED_EC_CURVES.join(
+        assertCond({
+          predicate: pipe(get("namedCurve"), isIn(SUPPORTED_EC_CURVES)),
+          message: `Unsupported EC curve; expected one of ${SUPPORTED_EC_CURVES.join(
             ", "
-          )}.`
-        ),
+          )}.`,
+        }),
         ({ namedCurve: curve }) =>
           generateKeyPairAsync("ec", { namedCurve: curve })
       ),
@@ -123,16 +124,16 @@ export const jwkThumbprint = pipe(publicJwkOf, JSON.stringify, sha256Base64Url);
 export const isBase64UrlToken = and(isString, (token) => TOKEN_RE.test(token));
 
 // Validates RFC 8555 challenge token base64url characters to prevent path traversal
-export const validateToken = assertCond(
-  isBase64UrlToken,
-  "Invalid ACME challenge token."
-);
+export const validateToken = assertCond({
+  predicate: isBase64UrlToken,
+  message: "Invalid ACME challenge token.",
+});
 
 // Validates RFC 8555 Replay-Nonce base64url characters
-export const validateNonce = assertCond(
-  isBase64UrlToken,
-  "Invalid ACME Replay-Nonce."
-);
+export const validateNonce = assertCond({
+  predicate: isBase64UrlToken,
+  message: "Invalid ACME Replay-Nonce.",
+});
 
 // Computes keyAuthorization = token + "." + thumbprint (RFC 8555 §8.1)
 export const keyAuthorization = ({ token, accountKey }) =>
@@ -143,20 +144,26 @@ export const dns01Value = pipe(keyAuthorization, sha256Base64Url);
 
 // --- ASN.1 DER primitives & PKCS#10 CSR encoding ---
 
-const encodeLongLength = switchCase(
-  eq(get("remaining"), 0),
-  ({ bytes }) => Buffer.from([0x80 | bytes.length, ...bytes]),
-  ({ remaining, bytes }) =>
-    encodeLongLength({
-      remaining: remaining >>> 8,
-      bytes: [remaining & 0xff, ...bytes],
-    })
-);
+const encodeLongLength = (state) =>
+  pipe(
+    state,
+    switchCase(
+      eq(get("remaining"), 0),
+      pipe(({ bytes }) => [0x80 | bytes.length, ...bytes], Buffer.from),
+      pipe(
+        ({ remaining, bytes }) => ({
+          remaining: remaining >>> 8,
+          bytes: [remaining & 0xff, ...bytes],
+        }),
+        encodeLongLength
+      )
+    )
+  );
 
 const derLength = switchCase(
   lt(identity, 0x80),
-  (length) => Buffer.from([length]),
-  (length) => encodeLongLength({ remaining: length, bytes: [] })
+  pipe((length) => [length], Buffer.from),
+  pipe((length) => ({ remaining: length, bytes: [] }), encodeLongLength)
 );
 
 const wrap = (item) => [item];
@@ -244,13 +251,13 @@ const KEY_SPECS = new Map([
 const keySpecName = switchCase(
   eq(get("asymmetricKeyType"), "rsa"),
   pipe(
-    assertCond(
-      pipe(
+    assertCond({
+      predicate: pipe(
         get("asymmetricKeyDetails.modulusLength"),
         gte(identity, MIN_RSA_MODULUS_BITS)
       ),
-      `RSA key modulusLength must be >= ${MIN_RSA_MODULUS_BITS}.`
-    ),
+      message: `RSA key modulusLength must be >= ${MIN_RSA_MODULUS_BITS}.`,
+    }),
     () => "rsa"
   ),
   eq(get("asymmetricKeyType"), "ec"),
@@ -276,14 +283,14 @@ const jwsSignKey = switchCase(
 const jwsSignBytes = (ctx) =>
   pipe(ctx, jwsSignKey, (signKey) => sign(ctx.spec.hash, ctx.data, signKey));
 
-const validateJwsUrl = assertCond(
-  and(isString, not(isEmpty)),
-  "Invalid JWS url."
-);
-const validateJwsPayload = assertCond(
-  or(eq(identity, ""), isPlainObject),
-  "Invalid JWS payload; expected plain object or empty string."
-);
+const validateJwsUrl = assertCond({
+  predicate: and(isString, not(isEmpty)),
+  message: "Invalid JWS url.",
+});
+const validateJwsPayload = assertCond({
+  predicate: or(eq(identity, ""), isPlainObject),
+  message: "Invalid JWS payload; expected plain object or empty string.",
+});
 
 // Signs a flattened JSON Web Signature request body (RFC 8555 §6.2)
 export const signJws = ({ payload, url, nonce, accountKey, accountUrl }) =>
@@ -293,14 +300,19 @@ export const signJws = ({ payload, url, nonce, accountKey, accountUrl }) =>
     tap(() => validateJwsUrl(url)),
     tap(() => validateJwsPayload(payload)),
     privateKeyOf,
-    (key) => ({ key }),
+    objOf("key"),
     assign({ spec: pipe(get("key"), keySpecOf) }),
     assign({ alg: get("spec.jwsAlg") }),
     assign({
       protectedHeader: switchCase(
         () => Boolean(accountUrl),
         ({ alg }) => ({ alg, nonce, url, kid: accountUrl }),
-        ({ alg, key }) => ({ alg, nonce, url, jwk: publicJwkOf(key) })
+        all({
+          alg: get("alg"),
+          nonce,
+          url,
+          jwk: pipe(get("key"), publicJwkOf),
+        })
       ),
     }),
     assign({
@@ -310,7 +322,7 @@ export const signJws = ({ payload, url, nonce, accountKey, accountUrl }) =>
           payload,
           switchCase(
             eq(identity, ""),
-            () => "",
+            "",
             pipe(JSON.stringify, toBase64Url)
           )
         ),
@@ -326,10 +338,10 @@ export const signJws = ({ payload, url, nonce, accountKey, accountUrl }) =>
         toBase64Url
       ),
     }),
-    ({ protectedB64, payloadB64, signature }) => ({
-      protected: protectedB64,
-      payload: payloadB64,
-      signature,
+    all({
+      protected: get("protectedB64"),
+      payload: get("payloadB64"),
+      signature: get("signature"),
     })
   );
 
@@ -346,12 +358,21 @@ const csrAlgIdOf = (spec) =>
     derSequence
   );
 
-const wrapBase64 = switchCase(
-  eq(pipe(get("text"), size), 0),
-  pipe(get("lines"), callProp("join", "\n")),
-  ({ text, lines }) =>
-    wrapBase64({ text: text.slice(64), lines: [...lines, text.slice(0, 64)] })
-);
+const wrapBase64 = (state) =>
+  pipe(
+    state,
+    switchCase(
+      eq(pipe(get("text"), size), 0),
+      pipe(get("lines"), callProp("join", "\n")),
+      pipe(
+        ({ text, lines }) => ({
+          text: text.slice(64),
+          lines: [...lines, text.slice(0, 64)],
+        }),
+        wrapBase64
+      )
+    )
+  );
 
 const derToPem = (label) =>
   pipe(
@@ -387,8 +408,10 @@ const subjectOf = pipe(
   derSequence
 );
 
-const subjectForDomain = switchCase(lte(size, 64), subjectOf, () =>
-  derSequence([])
+const subjectForDomain = switchCase(
+  lte(size, 64),
+  subjectOf,
+  pipe(() => [], derSequence)
 );
 
 const spkiOf = pipe(
@@ -402,18 +425,18 @@ const toAsciiDomain = switchCase(
   callProp("startsWith", "*."),
   pipe(
     callProp("slice", 2),
-    assertCond(
-      and(not(isEmpty), not(callProp("includes", "*"))),
-      "Invalid wildcard domain."
-    ),
+    assertCond({
+      predicate: and(not(isEmpty), not(callProp("includes", "*"))),
+      message: "Invalid wildcard domain.",
+    }),
     domainToASCII,
-    assertCond(not(isEmpty), "Invalid domain name."),
+    assertCond({ predicate: not(isEmpty), message: "Invalid domain name." }),
     callProp("toLowerCase"),
     prepend("*.")
   ),
   pipe(
     domainToASCII,
-    assertCond(not(isEmpty), "Invalid domain name."),
+    assertCond({ predicate: not(isEmpty), message: "Invalid domain name." }),
     callProp("toLowerCase")
   )
 );
@@ -436,24 +459,24 @@ const isValidAsciiDomain = and(
 );
 
 export const normalizeDomain = pipe(
-  assertCond(
-    and(
+  assertCond({
+    predicate: and(
       isString,
       not(isEmpty),
       not((d) => /\s|\0/.test(d))
     ),
-    "Invalid domain name."
-  ),
+    message: "Invalid domain name.",
+  }),
   callProp("toLowerCase"),
   toAsciiDomain,
-  assertCond(isValidAsciiDomain, "Invalid domain name.")
+  assertCond({ predicate: isValidAsciiDomain, message: "Invalid domain name." })
 );
 
 export const normalizeDomains = pipe(
-  assertCond(
-    and(Array.isArray, not(isEmpty)),
-    "At least one domain is required to create an order or CSR."
-  ),
+  assertCond({
+    predicate: and(Array.isArray, not(isEmpty)),
+    message: "At least one domain is required to create an order or CSR.",
+  }),
   map(normalizeDomain),
   uniq
 );
@@ -469,13 +492,15 @@ export const createCsr = ({ domains, domainKey }) =>
     }),
     assign({ spec: pipe(get("key"), keySpecOf) }),
     assign({
-      infoDer: ({ normalizedDomains, key }) =>
-        derSequence([
+      infoDer: pipe(
+        ({ normalizedDomains, key }) => [
           derZeroInteger,
           subjectForDomain(normalizedDomains[0]),
           spkiOf(key),
           sanExtensionOf(normalizedDomains),
-        ]),
+        ],
+        derSequence
+      ),
     }),
     assign({
       der: ({ infoDer, key, spec }) =>
@@ -503,28 +528,31 @@ const isCanonicalBase64 = (base64) =>
 
 // Extracts the leaf certificate from a PEM chain and encodes its DER as base64url
 export const pemToLeafDerBase64Url = pipe(
-  assertCond(
-    and(
+  assertCond({
+    predicate: and(
       isString,
       callProp("includes", "-----BEGIN CERTIFICATE-----"),
       callProp("includes", "-----END CERTIFICATE-----")
     ),
-    "Invalid PEM certificate."
-  ),
+    message: "Invalid PEM certificate.",
+  }),
   callProp("split", "-----BEGIN CERTIFICATE-----"),
   get(1),
-  assertCond(
-    and(isString, callProp("includes", "-----END CERTIFICATE-----")),
-    "Invalid PEM certificate."
-  ),
+  assertCond({
+    predicate: and(isString, callProp("includes", "-----END CERTIFICATE-----")),
+    message: "Invalid PEM certificate.",
+  }),
   callProp("split", "-----END CERTIFICATE-----"),
   first,
   callProp("split", "\n"),
   map(callProp("trim")),
   callProp("join", ""),
-  assertCond(and(not(isEmpty), isCanonicalBase64), "Invalid PEM certificate."),
+  assertCond({
+    predicate: and(not(isEmpty), isCanonicalBase64),
+    message: "Invalid PEM certificate.",
+  }),
   (base64) => Buffer.from(base64, "base64"),
-  assertCond(not(isEmpty), "Invalid PEM certificate."),
+  assertCond({ predicate: not(isEmpty), message: "Invalid PEM certificate." }),
   toBase64Url
 );
 

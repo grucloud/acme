@@ -22,6 +22,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 const reject = (error) => Promise.reject(error);
 const readUtf8 = (filePath) => readFile(filePath, "utf8");
+const renameTo = (dest) => (src) => rename(src, dest);
 
 // Exports a KeyObject private key as a PKCS#8 PEM string
 export const exportPrivatePem = callProp("export", {
@@ -37,7 +38,7 @@ export const writeAtomic =
       path,
       append(".tmp"),
       tap((tmpPath) => writeFile(tmpPath, content, { mode })),
-      (tmpPath) => rename(tmpPath, path)
+      renameTo(path)
     );
 
 // Validates and creates the persistent ACME state directory with 0o700 permissions

@@ -7,7 +7,17 @@ import {
   verify,
 } from "node:crypto";
 import { test } from "node:test";
-import { all, assign, callProp, get, keys, map, pipe, tap } from "riocuru";
+import {
+  all,
+  assign,
+  callProp,
+  get,
+  identity,
+  keys,
+  map,
+  pipe,
+  tap,
+} from "riocuru";
 import {
   createCsr,
   dns01Value,
@@ -20,6 +30,10 @@ import {
   signJws,
   toBase64Url,
 } from "../index.js";
+
+const assertMatch = (pattern) => (value) => assert.match(value, pattern);
+const assertDoesNotMatch = (pattern) => (value) =>
+  assert.doesNotMatch(value, pattern);
 
 const decodeJwsHeader = pipe(
   get("protected"),
@@ -40,19 +54,24 @@ const checkEcOrRsaCsr = (key) =>
       domainKey: key,
     },
     createCsr,
-    tap((csr) =>
-      assert.ok(csr.pem.startsWith("-----BEGIN CERTIFICATE REQUEST-----\n"))
+    tap(
+      pipe(
+        (csr) => csr.pem.startsWith("-----BEGIN CERTIFICATE REQUEST-----\n"),
+        assert.ok
+      )
     ),
-    tap((csr) =>
-      assert.ok(csr.pem.endsWith("-----END CERTIFICATE REQUEST-----\n"))
+    tap(
+      pipe(
+        (csr) => csr.pem.endsWith("-----END CERTIFICATE REQUEST-----\n"),
+        assert.ok
+      )
     ),
     tap((csr) => assert.equal(csr.base64url, toBase64Url(csr.der))),
     get("pem"),
     verifyOpensslCsr,
-    tap((output) => assert.match(output, /Subject: CN\s*=\s*example\.com/)),
-    tap((output) =>
-      assert.match(
-        output,
+    tap(assertMatch(/Subject: CN\s*=\s*example\.com/)),
+    tap(
+      assertMatch(
         /DNS:example\.com, DNS:www\.example\.com, DNS:api\.example\.com/
       )
     ),
@@ -89,7 +108,7 @@ test("publicJwkOf exports canonical RFC 7638 keys for EC and RSA", () =>
 test("jwkThumbprint, keyAuthorization, and dns01Value compute RFC 8555 values", () =>
   pipe(
     generateAccountKey,
-    (accountKey) => ({ accountKey, thumbprint: jwkThumbprint(accountKey) }),
+    all({ accountKey: identity, thumbprint: jwkThumbprint }),
     tap(({ accountKey, thumbprint }) =>
       assert.equal(
         thumbprint,
@@ -99,14 +118,19 @@ test("jwkThumbprint, keyAuthorization, and dns01Value compute RFC 8555 values", 
       )
     ),
     assign({
-      authz: ({ accountKey }) =>
-        keyAuthorization({ token: "abc-123", accountKey }),
+      authz: pipe(
+        all({ accountKey: get("accountKey"), token: "abc-123" }),
+        keyAuthorization
+      ),
     }),
     tap(({ authz, thumbprint }) =>
       assert.equal(authz, `abc-123.${thumbprint}`)
     ),
     assign({
-      dns: ({ accountKey }) => dns01Value({ token: "abc-123", accountKey }),
+      dns: pipe(
+        all({ accountKey: get("accountKey"), token: "abc-123" }),
+        dns01Value
+      ),
     }),
     tap(({ dns, authz }) =>
       assert.equal(dns, createHash("sha256").update(authz).digest("base64url"))
@@ -117,18 +141,21 @@ test("signJws produces valid ES384, RS256, and POST-as-GET signatures", () =>
   pipe(
     all({
       ecKey: generateAccountKey,
-      rsaKey: () => generateDomainKey({ type: "rsa", modulusLength: 3072 }),
+      rsaKey: pipe(
+        () => ({ type: "rsa", modulusLength: 3072 }),
+        generateDomainKey
+      ),
     }),
     tap(({ ecKey }) =>
       pipe(
-        () =>
-          signJws({
-            payload: { termsOfServiceAgreed: true },
-            url: "https://acme.example/new-account",
-            nonce: "nonce-1",
-            accountKey: ecKey,
-          }),
-        (jws) => ({ jws, header: decodeJwsHeader(jws) }),
+        () => ({
+          payload: { termsOfServiceAgreed: true },
+          url: "https://acme.example/new-account",
+          nonce: "nonce-1",
+          accountKey: ecKey,
+        }),
+        signJws,
+        all({ jws: identity, header: decodeJwsHeader }),
         tap(({ header }) => assert.equal(header.alg, "ES384")),
         tap(({ header }) => assert.equal(header.nonce, "nonce-1")),
         tap(({ header }) =>
@@ -151,15 +178,15 @@ test("signJws produces valid ES384, RS256, and POST-as-GET signatures", () =>
     ),
     tap(({ ecKey }) =>
       pipe(
-        () =>
-          signJws({
-            payload: "",
-            url: "https://acme.example/order/1",
-            nonce: "nonce-2",
-            accountKey: ecKey,
-            accountUrl: "https://acme.example/acct/1",
-          }),
-        (postAsGet) => ({ postAsGet, header: decodeJwsHeader(postAsGet) }),
+        () => ({
+          payload: "",
+          url: "https://acme.example/order/1",
+          nonce: "nonce-2",
+          accountKey: ecKey,
+          accountUrl: "https://acme.example/acct/1",
+        }),
+        signJws,
+        all({ postAsGet: identity, header: decodeJwsHeader }),
         tap(({ postAsGet }) => assert.equal(postAsGet.payload, "")),
         tap(({ header }) =>
           assert.equal(header.kid, "https://acme.example/acct/1")
@@ -180,14 +207,14 @@ test("signJws produces valid ES384, RS256, and POST-as-GET signatures", () =>
     ),
     tap(({ rsaKey }) =>
       pipe(
-        () =>
-          signJws({
-            payload: { ok: true },
-            url: "https://acme.example/new-order",
-            nonce: "nonce-3",
-            accountKey: rsaKey,
-          }),
-        (rsaJws) => ({ rsaJws, header: decodeJwsHeader(rsaJws) }),
+        () => ({
+          payload: { ok: true },
+          url: "https://acme.example/new-order",
+          nonce: "nonce-3",
+          accountKey: rsaKey,
+        }),
+        signJws,
+        all({ rsaJws: identity, header: decodeJwsHeader }),
         tap(({ header }) => assert.equal(header.alg, "RS256")),
         tap(({ rsaJws }) =>
           assert.equal(
@@ -289,7 +316,7 @@ test("signJws supports ES384 (P-384) and ES512 (P-521) and rejects unsupported k
         )
       )
     ),
-    () => generateKeyPairSync("ed25519"),
+    pipe(() => "ed25519", generateKeyPairSync),
     (edKey) =>
       assert.throws(
         () =>
@@ -363,10 +390,13 @@ test("createCsr supports P-384 and P-521 EC keys verified by openssl", () =>
       pipe(
         { type: "ec", namedCurve },
         generateDomainKey,
-        (domainKey) => createCsr({ domains: ["ec.example.com"], domainKey }),
+        pipe(
+          (domainKey) => ({ domains: ["ec.example.com"], domainKey }),
+          createCsr
+        ),
         get("pem"),
         verifyOpensslCsr,
-        tap((output) => assert.match(output, /DNS:ec\.example\.com/)),
+        tap(assertMatch(/DNS:ec\.example\.com/)),
         tap((output) =>
           assert.match(
             output,
@@ -380,7 +410,7 @@ test("createCsr supports P-384 and P-521 EC keys verified by openssl", () =>
 test("createCsr normalizes IDN via Punycode, omits CN > 64 chars, and rejects invalid domains", () =>
   pipe(
     all({
-      key: () => generateDomainKey({ type: "ec", namedCurve: "P-384" }),
+      key: pipe(() => ({ type: "ec", namedCurve: "P-384" }), generateDomainKey),
       longDomain: () => `sub.${"a".repeat(60)}.example.com`,
     }),
     tap(({ key }) =>
@@ -389,7 +419,7 @@ test("createCsr normalizes IDN via Punycode, omits CN > 64 chars, and rejects in
         createCsr,
         get("pem"),
         verifyOpensslCsr,
-        (out) => assert.match(out, /DNS:xn--bcher-kva\.example/)
+        assertMatch(/DNS:xn--bcher-kva\.example/)
       )
     ),
     tap(({ key, longDomain }) =>
@@ -398,8 +428,8 @@ test("createCsr normalizes IDN via Punycode, omits CN > 64 chars, and rejects in
         createCsr,
         get("pem"),
         verifyOpensslCsr,
-        tap((out) => assert.doesNotMatch(out, /Subject: CN/)),
-        tap((out) => assert.ok(out.includes(`DNS:${longDomain}`)))
+        tap(assertDoesNotMatch(/Subject: CN/)),
+        tap(pipe(callProp("includes", `DNS:${longDomain}`), assert.ok))
       )
     ),
     ({ key }) =>
@@ -425,7 +455,7 @@ test("pemToLeafDerBase64Url throws a clear error on malformed PEM", () =>
 test("createCsr consistently returns a Promise", () =>
   pipe(
     generateDomainKey,
-    (domainKey) => createCsr({ domains: ["example.com"], domainKey }),
+    pipe((domainKey) => ({ domains: ["example.com"], domainKey }), createCsr),
     tap(pipe(get("der"), assert.ok)),
     tap(pipe(get("base64url"), assert.ok)),
     tap(pipe(get("pem"), assert.ok))

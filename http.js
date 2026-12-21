@@ -12,6 +12,7 @@ import {
   isIn,
   isString,
   not,
+  objOf,
   or,
   pick,
   pipe,
@@ -44,7 +45,7 @@ export const originOf = tryCatch(
     switchCase(
       pipe(get("protocol"), isHttpProtocol),
       get("origin"),
-      () => undefined
+      undefined
     )
   ),
   () => undefined
@@ -125,13 +126,15 @@ const readChunks = ({ reader, maxBytes, chunks = [], total = 0 }) =>
                 )
               )
             ),
-          ({ buf, nextTotal }) =>
-            readChunks({
+          pipe(
+            ({ buf, nextTotal }) => ({
               reader,
               maxBytes,
               chunks: [...chunks, buf],
               total: nextTotal,
-            })
+            }),
+            readChunks
+          )
         )
       )
     )
@@ -171,7 +174,7 @@ const isTextType = or(
 
 const parseBody = switchCase(
   pipe(get("text"), isEmpty),
-  () => null,
+  null,
   pipe(get("contentType"), callProp("toLowerCase"), isTextType),
   get("text"),
   pipe(
@@ -184,7 +187,7 @@ const normalizeErrorBody = switchCase(
   isPlainObject,
   identity,
   and(isString, not(isEmpty)),
-  (body) => ({ detail: body }),
+  objOf("detail"),
   () => ({})
 );
 
@@ -373,8 +376,10 @@ const runSignedPost =
           cfg,
           get("state"),
           cfg.getNonce,
-          (nonce) =>
-            signJws({ payload, url: validUrl, nonce, accountKey, accountUrl }),
+          pipe(
+            (nonce) => ({ payload, url: validUrl, nonce, accountKey, accountUrl }),
+            signJws
+          ),
           (jws) =>
             cfg.fetch(validUrl, {
               method: "POST",

@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  all,
   callProp,
   eq,
   identity,
@@ -45,7 +46,7 @@ export const createNextNonce =
 
 export const orderPathFromFinalize = callProp("slice", 0, -"/finalize".length);
 
-const encodeJson = switchCase(eq(identity, null), () => "", JSON.stringify);
+const encodeJson = switchCase(eq(identity, null), "", JSON.stringify);
 
 export const createSendJson =
   ({ nextNonce }) =>
@@ -82,7 +83,7 @@ export const sendDirectory = ({ res, baseUrl, overrides }) =>
 export const sendNonce = ({ res, nextNonce, override }) =>
   pipe(
     () => override ?? nextNonce(),
-    (nonce) => ({ "Replay-Nonce": nonce, "Cache-Control": "no-store" }),
+    all({ "Replay-Nonce": identity, "Cache-Control": "no-store" }),
     writeHead(res, 200),
     () => "",
     end(res)
@@ -91,7 +92,7 @@ export const sendNonce = ({ res, nextNonce, override }) =>
 export const sendWithNonce = ({ res, nextNonce, status, contentType, body }) =>
   pipe(
     nextNonce,
-    (nonce) => ({ "Replay-Nonce": nonce, "Content-Type": contentType }),
+    all({ "Replay-Nonce": identity, "Content-Type": () => contentType }),
     writeHead(res, status),
     () => body,
     end(res)
@@ -104,12 +105,15 @@ export const sendCertificate = ({
   url,
   contentType,
 }) =>
-  pipe(certificates, callProp("get", url), (body) =>
-    sendWithNonce({
+  pipe(
+    certificates,
+    callProp("get", url),
+    (body) => ({
       res,
       nextNonce,
       status: 200,
       body,
       contentType: contentType ?? "application/pem-certificate-chain",
-    })
+    }),
+    sendWithNonce
   );

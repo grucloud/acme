@@ -15,6 +15,7 @@ import {
   isString,
   lt,
   map,
+  objOf,
   pipe,
   prepend,
   size,
@@ -36,6 +37,13 @@ import {
 } from "../index.js";
 import { closeHttpServer } from "./helpers.js";
 
+const fetchUrl = (url) => globalThis.fetch(url);
+const fetchWith = (init) => (url) => globalThis.fetch(url, init);
+const waitFor = (event) => (emitter) => once(emitter, event);
+const registerAfter = (context) => (fn) => context.after(fn);
+const pushTo = (arr) => (item) => arr.push(item);
+const createAccountWith = (client) => (opts) => client.createAccount(opts);
+
 const rawPost = (url) =>
   pipe(switchCase(isString, identity, JSON.stringify), (serialized) =>
     globalThis.fetch(url, {
@@ -46,12 +54,12 @@ const rawPost = (url) =>
   );
 
 const getFreshNonce = pipe(
-  (url) => globalThis.fetch(url),
+  fetchUrl,
   callProp("json"),
   assign({
     nonce: pipe(
       get("newNonce"),
-      (url) => globalThis.fetch(url, { method: "GET" }),
+      fetchWith({ method: "GET" }),
       (res) => res.headers.get("replay-nonce")
     ),
   })
@@ -63,13 +71,13 @@ const craftRawJws = ({ header, payload = "e30", signature = "AAAA" }) => ({
   signature,
 });
 
-const encodeTlv = (tag, content) =>
+const encodeTlv = ({ tag, content }) =>
   pipe(
     content,
     size,
     switchCase(
       lt(identity, 0x80),
-      (len) => Buffer.concat([Buffer.from([tag, len]), content]),
+      pipe((len) => [Buffer.from([tag, len]), content], Buffer.concat),
       pipe(
         callProp("toString", 16),
         when(
@@ -112,23 +120,28 @@ test("createAcmeServer covers defaults, GET /new-nonce, 404 routes, and unexpect
   pipe(
     createAcmeServer,
     tap((server) => context.after(() => server.close())),
-    tap((server) => assert.ok(Number.isInteger(server.port))),
-    tap((server) => assert.ok(gt(server.port, 0)())),
-    tap((server) => assert.ok(server.caCertPem.includes("BEGIN CERTIFICATE"))),
+    tap(pipe(get("port"), Number.isInteger, assert.ok)),
+    tap(pipe((server) => gt(server.port, 0)(), assert.ok)),
+    tap(
+      pipe(
+        (server) => server.caCertPem.includes("BEGIN CERTIFICATE"),
+        assert.ok
+      )
+    ),
     tap(
       pipe(
         get("url"),
         append("/new-nonce"),
-        (url) => globalThis.fetch(url, { method: "GET" }),
+        fetchWith({ method: "GET" }),
         tap((res) => assert.equal(res.status, 200)),
-        tap((res) => assert.ok(res.headers.get("replay-nonce")))
+        tap(pipe((res) => res.headers.get("replay-nonce"), assert.ok))
       )
     ),
     tap(
       pipe(
         get("url"),
         append("/does-not-exist"),
-        (url) => globalThis.fetch(url),
+        fetchUrl,
         tap((res) => assert.equal(res.status, 404)),
         callProp("json"),
         (problem) =>
@@ -138,7 +151,7 @@ test("createAcmeServer covers defaults, GET /new-nonce, 404 routes, and unexpect
     pipe(
       get("url"),
       append("//["),
-      (url) => globalThis.fetch(url),
+      fetchUrl,
       tap((res) => assert.equal(res.status, 500)),
       callProp("json"),
       (problem) =>
@@ -164,53 +177,62 @@ test("createAcmeServer validates JWS envelopes, headers, keys, nonces, and signa
           [{ protected: "!!!", payload: "", signature: "abc" }, 400, undefined],
         ],
         map.series(([body, expectedStatus, expectedType]) =>
-          checkProblemPost({
-            url: fresh.newAccount,
-            body,
-            expectedStatus,
-            expectedType,
-          })
+          pipe(
+            () => ({
+              url: fresh.newAccount,
+              body,
+              expectedStatus,
+              expectedType,
+            }),
+            checkProblemPost
+          )()
         )
       )
     ),
     tap(({ fresh, key }) =>
-      checkProblemPost({
-        url: fresh.newAccount,
-        body: signJws({
-          payload: { termsOfServiceAgreed: true },
+      pipe(
+        () => ({
           url: fresh.newAccount,
-          nonce: "nonexistent-nonce",
-          accountKey: key,
+          body: signJws({
+            payload: { termsOfServiceAgreed: true },
+            url: fresh.newAccount,
+            nonce: "nonexistent-nonce",
+            accountKey: key,
+          }),
+          expectedStatus: 400,
+          expectedType: "urn:ietf:params:acme:error:badNonce",
         }),
-        expectedStatus: 400,
-        expectedType: "urn:ietf:params:acme:error:badNonce",
-      })
+        checkProblemPost
+      )()
     ),
     tap(({ acmeServer, fresh, key }) =>
-      checkProblemPost({
-        url: fresh.newAccount,
-        body: signJws({
-          payload: { termsOfServiceAgreed: true },
-          url: `${acmeServer.url}/other`,
-          nonce: fresh.nonce,
-          accountKey: key,
+      pipe(
+        () => ({
+          url: fresh.newAccount,
+          body: signJws({
+            payload: { termsOfServiceAgreed: true },
+            url: `${acmeServer.url}/other`,
+            nonce: fresh.nonce,
+            accountKey: key,
+          }),
+          expectedStatus: 400,
+          expectedType: "urn:ietf:params:acme:error:unauthorized",
         }),
-        expectedStatus: 400,
-        expectedType: "urn:ietf:params:acme:error:unauthorized",
-      })
+        checkProblemPost
+      )()
     ),
     tap(({ acmeServer, key }) =>
       pipe(
         [
           [
-            (nonce, url) =>
+            ({ nonce, url }) =>
               craftRawJws({
                 header: { alg: "HS256", nonce, url, jwk: publicJwkOf(key) },
               }),
             "urn:ietf:params:acme:error:badSignatureAlgorithm",
           ],
           [
-            (nonce, url) =>
+            ({ nonce, url }) =>
               craftRawJws({
                 header: {
                   alg: "ES384",
@@ -223,12 +245,12 @@ test("createAcmeServer validates JWS envelopes, headers, keys, nonces, and signa
             "urn:ietf:params:acme:error:malformed",
           ],
           [
-            (nonce, url) =>
+            ({ nonce, url }) =>
               craftRawJws({ header: { alg: "ES384", nonce, url } }),
             "urn:ietf:params:acme:error:malformed",
           ],
           [
-            (nonce, url) =>
+            ({ nonce, url }) =>
               craftRawJws({
                 header: {
                   alg: "ES384",
@@ -240,7 +262,7 @@ test("createAcmeServer validates JWS envelopes, headers, keys, nonces, and signa
             "urn:ietf:params:acme:error:accountDoesNotExist",
           ],
           [
-            (nonce, url) =>
+            ({ nonce, url }) =>
               craftRawJws({
                 header: {
                   alg: "ES384",
@@ -252,7 +274,7 @@ test("createAcmeServer validates JWS envelopes, headers, keys, nonces, and signa
             "urn:ietf:params:acme:error:badPublicKey",
           ],
           [
-            (nonce, url) => ({
+            ({ nonce, url }) => ({
               ...signJws({
                 payload: { termsOfServiceAgreed: true },
                 url,
@@ -269,13 +291,13 @@ test("createAcmeServer validates JWS envelopes, headers, keys, nonces, and signa
             acmeServer,
             get("directoryUrl"),
             getFreshNonce,
-            ({ newAccount, nonce }) =>
-              checkProblemPost({
-                url: newAccount,
-                body: buildBody(nonce, newAccount),
-                expectedStatus: 400,
-                expectedType,
-              })
+            ({ newAccount, nonce }) => ({
+              url: newAccount,
+              body: buildBody({ nonce, url: newAccount }),
+              expectedStatus: 400,
+              expectedType,
+            }),
+            checkProblemPost
           )
         )
       )
@@ -298,34 +320,34 @@ test("createAcmeServer validates JWS envelopes, headers, keys, nonces, and signa
               ),
               badPayload: toBase64Url("{invalid-json"),
             }),
-            ({ prot, badPayload }) =>
-              checkProblemPost({
-                url: newAccount,
-                body: {
-                  protected: prot,
-                  payload: badPayload,
-                  signature: toBase64Url(
-                    sign(
-                      "sha256",
-                      Buffer.from(`${prot}.${badPayload}`),
-                      rsaKey.privateKey
-                    )
-                  ),
-                },
-                expectedStatus: 400,
-                expectedType: "urn:ietf:params:acme:error:malformed",
-              })
+            ({ prot, badPayload }) => ({
+              url: newAccount,
+              body: {
+                protected: prot,
+                payload: badPayload,
+                signature: toBase64Url(
+                  sign(
+                    "sha256",
+                    Buffer.from(`${prot}.${badPayload}`),
+                    rsaKey.privateKey
+                  )
+                ),
+              },
+              expectedStatus: 400,
+              expectedType: "urn:ietf:params:acme:error:malformed",
+            }),
+            checkProblemPost
           )()
       )
   )());
 
-const createResponderServer = (context, modeRef) =>
+const createResponderServer = ({ context, modeRef }) =>
   pipe(
     modeRef,
     createServerResponder,
     tap(callProp("listen", 0, "127.0.0.1")),
-    tap((server) => once(server, "listening")),
-    tap((server) => context.after(closeHttpServer(server)))
+    tap(waitFor("listening")),
+    tap(pipe(closeHttpServer, registerAfter(context)))
   );
 
 const createServerResponder = (modeRef) =>
@@ -359,7 +381,10 @@ test("createAcmeServer handles account, order, HTTP-01 failure, CSR, POST-as-GET
       longDomain: () => `${"a".repeat(60)}.longdomain.example`,
     }),
     assign({
-      httpServer: ({ modeRef }) => createResponderServer(context, modeRef),
+      httpServer: pipe(
+        all({ context, modeRef: get("modeRef") }),
+        createResponderServer
+      ),
     }),
     assign({
       acmeServer: pipe(
@@ -371,11 +396,13 @@ test("createAcmeServer handles account, order, HTTP-01 failure, CSR, POST-as-GET
       ),
     }),
     assign({
-      client: ({ acmeServer }) =>
-        createAcmeClient({
-          directoryUrl: acmeServer.directoryUrl,
+      client: pipe(
+        all({
+          directoryUrl: get("acmeServer.directoryUrl"),
           pollIntervalMs: 1,
         }),
+        createAcmeClient
+      ),
     }),
     tap(({ client, key }) =>
       assert.rejects(
@@ -392,7 +419,7 @@ test("createAcmeServer handles account, order, HTTP-01 failure, CSR, POST-as-GET
     tap(({ client, key, created }) =>
       pipe(
         { accountKey: key, onlyReturnExisting: true },
-        (opts) => client.createAccount(opts),
+        createAccountWith(client),
         (existing) => assert.equal(existing.url, created.url)
       )
     ),
@@ -401,7 +428,7 @@ test("createAcmeServer handles account, order, HTTP-01 failure, CSR, POST-as-GET
         [
           [
             get("newAccount"),
-            (url, nonce) =>
+            ({ url, nonce }) =>
               signJws({
                 payload: {},
                 url,
@@ -413,7 +440,7 @@ test("createAcmeServer handles account, order, HTTP-01 failure, CSR, POST-as-GET
           ],
           [
             get("newOrder"),
-            (url, nonce) =>
+            ({ url, nonce }) =>
               signJws({
                 payload: { identifiers: [{ type: "dns", value: "a.example" }] },
                 url,
@@ -424,7 +451,7 @@ test("createAcmeServer handles account, order, HTTP-01 failure, CSR, POST-as-GET
           ],
           [
             get("newOrder"),
-            (url, nonce) =>
+            ({ url, nonce }) =>
               signJws({
                 payload: { identifiers: [] },
                 url,
@@ -436,7 +463,7 @@ test("createAcmeServer handles account, order, HTTP-01 failure, CSR, POST-as-GET
           ],
           [
             () => `${acmeServer.url}/unknown-post`,
-            (url, nonce) =>
+            ({ url, nonce }) =>
               signJws({
                 payload: "",
                 url,
@@ -449,12 +476,15 @@ test("createAcmeServer handles account, order, HTTP-01 failure, CSR, POST-as-GET
         ],
         map.series(([urlOf, buildBody, expectedStatus]) =>
           pipe(acmeServer, get("directoryUrl"), getFreshNonce, (dir) =>
-            pipe(dir, urlOf, (url) =>
-              checkProblemPost({
+            pipe(
+              dir,
+              urlOf,
+              (url) => ({
                 url,
-                body: buildBody(url, dir.nonce),
+                body: buildBody({ url, nonce: dir.nonce }),
                 expectedStatus,
-              })
+              }),
+              checkProblemPost
             )
           )
         )
@@ -477,8 +507,11 @@ test("createAcmeServer handles account, order, HTTP-01 failure, CSR, POST-as-GET
         }),
     }),
     tap(({ acmeServer, key, created, orderRes }) =>
-      pipe(acmeServer, get("directoryUrl"), getFreshNonce, ({ nonce }) =>
-        checkProblemPost({
+      pipe(
+        acmeServer,
+        get("directoryUrl"),
+        getFreshNonce,
+        ({ nonce }) => ({
           url: orderRes.order.authorizations[0],
           body: signJws({
             payload: { x: 1 },
@@ -488,7 +521,8 @@ test("createAcmeServer handles account, order, HTTP-01 failure, CSR, POST-as-GET
             accountUrl: created.url,
           }),
           expectedStatus: 400,
-        })
+        }),
+        checkProblemPost
       )
     ),
     tap(({ client, key, created, orderRes }) =>
@@ -520,12 +554,12 @@ test("createAcmeServer handles account, order, HTTP-01 failure, CSR, POST-as-GET
     tap(({ key }) =>
       pipe(
         () => new Map(),
-        (challenges) => ({ challenges }),
+        objOf("challenges"),
         assign({
           realChallengeServer: pipe(
             get("challenges"),
             startChallengeHttpServer({ port: 0 }),
-            tap((s) => context.after(closeHttpServer(s)))
+            tap(pipe(closeHttpServer, registerAfter(context)))
           ),
         }),
         assign({
@@ -538,11 +572,13 @@ test("createAcmeServer handles account, order, HTTP-01 failure, CSR, POST-as-GET
           ),
         }),
         assign({
-          multiClient: ({ multiAcme }) =>
-            createAcmeClient({
-              directoryUrl: multiAcme.directoryUrl,
+          multiClient: pipe(
+            all({
+              directoryUrl: get("multiAcme.directoryUrl"),
               pollIntervalMs: 1,
             }),
+            createAcmeClient
+          ),
         }),
         assign({
           multiAcct: ({ multiClient }) =>
@@ -637,12 +673,12 @@ test("createAcmeServer handles account, order, HTTP-01 failure, CSR, POST-as-GET
     ({ key, key2, longDomain }) =>
       pipe(
         () => new Map(),
-        (challengesReady) => ({ challengesReady }),
+        objOf("challengesReady"),
         assign({
           readyChallengeServer: pipe(
             get("challengesReady"),
             startHttpResponder({ port: 0 }),
-            tap((s) => context.after(closeHttpServer(s)))
+            tap(pipe(closeHttpServer, registerAfter(context)))
           ),
         }),
         assign({
@@ -655,11 +691,13 @@ test("createAcmeServer handles account, order, HTTP-01 failure, CSR, POST-as-GET
           ),
         }),
         assign({
-          readyClient: ({ readyAcme }) =>
-            createAcmeClient({
-              directoryUrl: readyAcme.directoryUrl,
+          readyClient: pipe(
+            all({
+              directoryUrl: get("readyAcme.directoryUrl"),
               pollIntervalMs: 1,
             }),
+            createAcmeClient
+          ),
         }),
         assign({
           readyAcct: ({ readyClient }) =>
@@ -711,17 +749,20 @@ test("createAcmeServer handles account, order, HTTP-01 failure, CSR, POST-as-GET
               toBase64Url(Buffer.from([0x30, 0x10, 0x02, 0x01, 0x00])),
               toBase64Url(Buffer.from([0x04, 0x01, 0x00])),
               toBase64Url(
-                encodeTlv(
-                  0x30,
-                  encodeTlv(
-                    0x30,
-                    Buffer.concat([
-                      encodeTlv(0x02, Buffer.from([0x00])),
-                      encodeTlv(0x30, Buffer.alloc(0)),
-                      encodeTlv(0x30, Buffer.from([0x05, 0x00])),
-                    ])
-                  )
-                )
+                encodeTlv({
+                  tag: 0x30,
+                  content: encodeTlv({
+                    tag: 0x30,
+                    content: Buffer.concat([
+                      encodeTlv({ tag: 0x02, content: Buffer.from([0x00]) }),
+                      encodeTlv({ tag: 0x30, content: Buffer.alloc(0) }),
+                      encodeTlv({
+                        tag: 0x30,
+                        content: Buffer.from([0x05, 0x00]),
+                      }),
+                    ]),
+                  }),
+                })
               ),
             ],
             map.series((badCsr) =>
@@ -739,12 +780,16 @@ test("createAcmeServer handles account, order, HTTP-01 failure, CSR, POST-as-GET
           )()
         ),
         assign({
-          domainKey: () =>
-            generateDomainKey({ type: "ec", namedCurve: "P-384" }),
+          domainKey: pipe(
+            () => ({ type: "ec", namedCurve: "P-384" }),
+            generateDomainKey
+          ),
         }),
         assign({
-          csr: ({ domainKey }) =>
-            createCsr({ domains: [longDomain], domainKey }),
+          csr: pipe(
+            ({ domainKey }) => ({ domains: [longDomain], domainKey }),
+            createCsr
+          ),
         }),
         assign({
           finalized: ({ readyClient, readyAcct, readyOrder, csr }) =>
@@ -777,20 +822,20 @@ test("createAcmeServer handles account, order, HTTP-01 failure, CSR, POST-as-GET
             readyAcme,
             get("directoryUrl"),
             getFreshNonce,
-            ({ revokeCert, nonce }) =>
-              checkProblemPost({
+            ({ revokeCert, nonce }) => ({
+              url: revokeCert,
+              body: signJws({
+                payload: {
+                  certificate: toBase64Url(Buffer.from("unknown-der")),
+                },
                 url: revokeCert,
-                body: signJws({
-                  payload: {
-                    certificate: toBase64Url(Buffer.from("unknown-der")),
-                  },
-                  url: revokeCert,
-                  nonce,
-                  accountKey: key,
-                  accountUrl: readyAcct.url,
-                }),
-                expectedStatus: 404,
-              })
+                nonce,
+                accountKey: key,
+                accountUrl: readyAcct.url,
+              }),
+              expectedStatus: 404,
+            }),
+            checkProblemPost
           )
         ),
         tap(({ readyClient, certPem }) =>
@@ -826,12 +871,12 @@ test("createAcmeServer handles account, order, HTTP-01 failure, CSR, POST-as-GET
 test("createAcmeServer enforces account ownership across orders, authzs, challenges, finalize, certs, and revoke", (context) =>
   pipe(
     () => new Map(),
-    (challenges) => ({ challenges }),
+    objOf("challenges"),
     assign({
       httpServer: pipe(
         get("challenges"),
         startChallengeHttpServer({ port: 0 }),
-        tap((s) => context.after(closeHttpServer(s)))
+        tap(pipe(closeHttpServer, registerAfter(context)))
       ),
     }),
     assign({
@@ -844,11 +889,13 @@ test("createAcmeServer enforces account ownership across orders, authzs, challen
       ),
     }),
     assign({
-      client: ({ acme }) =>
-        createAcmeClient({
-          directoryUrl: acme.directoryUrl,
+      client: pipe(
+        all({
+          directoryUrl: get("acme.directoryUrl"),
           pollIntervalMs: 1,
         }),
+        createAcmeClient
+      ),
       keyA: generateAccountKey,
       keyB: generateAccountKey,
     }),
@@ -942,11 +989,16 @@ test("createAcmeServer enforces account ownership across orders, authzs, challen
       )()
     ),
     assign({
-      domainKey: () => generateDomainKey({ type: "ec", namedCurve: "P-384" }),
+      domainKey: pipe(
+        () => ({ type: "ec", namedCurve: "P-384" }),
+        generateDomainKey
+      ),
     }),
     assign({
-      csr: ({ domainKey }) =>
-        createCsr({ domains: ["owner.example"], domainKey }),
+      csr: pipe(
+        ({ domainKey }) => ({ domains: ["owner.example"], domainKey }),
+        createCsr
+      ),
     }),
     // Account B cannot finalize Account A's order
     tap(({ client, keyB, acctB, orderA, csr }) =>
@@ -1013,8 +1065,11 @@ test("createAcmeServer validates JWK/alg compatibility, private JWK fields, orde
             httpHost: "::1",
             httpPort: 5002,
             fetch: pipe(
-              tap((u) => requestedUrls.push(u)),
-              () => ({ status: 500, text: () => Promise.resolve("stop") })
+              tap(pushTo(requestedUrls)),
+              () => ({
+                status: 500,
+                text: pipe(() => "stop", Promise.resolve.bind(Promise)),
+              })
             ),
           }),
           createAcmeServer,
@@ -1025,11 +1080,13 @@ test("createAcmeServer validates JWK/alg compatibility, private JWK fields, orde
       p256Key: () => generateKeyPairSync("ec", { namedCurve: "P-256" }),
     }),
     assign({
-      client: ({ acme }) =>
-        createAcmeClient({
-          directoryUrl: acme.directoryUrl,
+      client: pipe(
+        all({
+          directoryUrl: get("acme.directoryUrl"),
           pollIntervalMs: 1,
         }),
+        createAcmeClient
+      ),
     }),
     assign({
       acct: ({ client, key }) =>
@@ -1037,8 +1094,10 @@ test("createAcmeServer validates JWK/alg compatibility, private JWK fields, orde
     }),
     // Non-object & private JWK rejected in header.jwk
     tap(
-      pipe(get("acme.directoryUrl"), getFreshNonce, ({ newAccount, nonce }) =>
-        checkProblemPost({
+      pipe(
+        get("acme.directoryUrl"),
+        getFreshNonce,
+        ({ newAccount, nonce }) => ({
           url: newAccount,
           body: craftRawJws({
             header: {
@@ -1050,7 +1109,8 @@ test("createAcmeServer validates JWK/alg compatibility, private JWK fields, orde
           }),
           expectedStatus: 400,
           expectedType: "urn:ietf:params:acme:error:badPublicKey",
-        })
+        }),
+        checkProblemPost
       )
     ),
     tap(({ acme, key }) =>
@@ -1078,13 +1138,13 @@ test("createAcmeServer validates JWK/alg compatibility, private JWK fields, orde
                 dsaEncoding: "ieee-p1363",
               }).toString("base64url"),
           }),
-          (body) =>
-            checkProblemPost({
-              url: newAccount,
-              body,
-              expectedStatus: 400,
-              expectedType: "urn:ietf:params:acme:error:badPublicKey",
-            })
+          (body) => ({
+            url: newAccount,
+            body,
+            expectedStatus: 400,
+            expectedType: "urn:ietf:params:acme:error:badPublicKey",
+          }),
+          checkProblemPost
         )()
       )
     ),
@@ -1129,13 +1189,13 @@ test("createAcmeServer validates JWK/alg compatibility, private JWK fields, orde
                       signKey
                     ).toString("base64url"),
                 }),
-                (body) =>
-                  checkProblemPost({
-                    url: newAccount,
-                    body,
-                    expectedStatus: 400,
-                    expectedType: "urn:ietf:params:acme:error:badPublicKey",
-                  })
+                (body) => ({
+                  url: newAccount,
+                  body,
+                  expectedStatus: 400,
+                  expectedType: "urn:ietf:params:acme:error:badPublicKey",
+                }),
+                checkProblemPost
               )()
           )
         )
@@ -1143,8 +1203,11 @@ test("createAcmeServer validates JWK/alg compatibility, private JWK fields, orde
     ),
     // POST-as-GET empty payload rejected on /new-account
     tap(({ acme, key }) =>
-      pipe(acme, get("directoryUrl"), getFreshNonce, ({ newAccount, nonce }) =>
-        checkProblemPost({
+      pipe(
+        acme,
+        get("directoryUrl"),
+        getFreshNonce,
+        ({ newAccount, nonce }) => ({
           url: newAccount,
           body: signJws({
             payload: "",
@@ -1154,7 +1217,8 @@ test("createAcmeServer validates JWK/alg compatibility, private JWK fields, orde
           }),
           expectedStatus: 400,
           expectedType: "urn:ietf:params:acme:error:malformed",
-        })
+        }),
+        checkProblemPost
       )
     ),
     // Invalid order identifiers rejected cleanly with unsupportedIdentifier
@@ -1171,20 +1235,19 @@ test("createAcmeServer validates JWK/alg compatibility, private JWK fields, orde
             acme,
             get("directoryUrl"),
             getFreshNonce,
-            ({ newOrder, nonce }) =>
-              checkProblemPost({
+            ({ newOrder, nonce }) => ({
+              url: newOrder,
+              body: signJws({
+                payload: { identifiers },
                 url: newOrder,
-                body: signJws({
-                  payload: { identifiers },
-                  url: newOrder,
-                  nonce,
-                  accountKey: key,
-                  accountUrl: acct.url,
-                }),
-                expectedStatus: 400,
-                expectedType:
-                  "urn:ietf:params:acme:error:unsupportedIdentifier",
-              })
+                nonce,
+                accountKey: key,
+                accountUrl: acct.url,
+              }),
+              expectedStatus: 400,
+              expectedType: "urn:ietf:params:acme:error:unsupportedIdentifier",
+            }),
+            checkProblemPost
           )
         )
       )
@@ -1214,12 +1277,13 @@ test("createAcmeServer validates JWK/alg compatibility, private JWK fields, orde
           challengeUrl: authz.challenges[0].url,
         }),
         client.triggerChallenge,
-        () =>
-          assert.ok(
+        pipe(
+          () =>
             requestedUrls[0].startsWith(
               "http://[::1]:5002/.well-known/acme-challenge/"
-            )
-          )
+            ),
+          assert.ok
+        )
       )()
     )
   ));

@@ -34,7 +34,7 @@ const writeText =
     writeFile(filePath, content, options);
 
 const parseList = pipe(
-  unless(Boolean, () => ""),
+  unless(Boolean, ""),
   callProp("split", ","),
   map(callProp("trim")),
   filter(Boolean)
@@ -84,8 +84,11 @@ export const issueDns01Cert = ({
       contact: pipe(get("contact"), requireList("contact"), map(toContactUri)),
       outDir: pipe(get("outDir"), resolve),
       accountKey: generateAccountKey,
-      domainKey: () => generateDomainKey({ type: "ec", namedCurve: "P-384" }),
-      client: () => createAcmeClient({ directoryUrl }),
+      domainKey: pipe(
+        () => ({ type: "ec", namedCurve: "P-384" }),
+        generateDomainKey
+      ),
+      client: pipe(() => ({ directoryUrl }), createAcmeClient),
     }),
     assign({
       account: ({ client, accountKey, contact: contactUris }) =>

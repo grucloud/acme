@@ -15,6 +15,7 @@ import {
   lte,
   map,
   not,
+  objOf,
   or,
   pick,
   pipe,
@@ -74,9 +75,11 @@ const enrichChallenge = (accountKey) =>
     pipe(
       tap(pipe(get("token"), validateToken)),
       assign({
-        keyAuthorization: ({ token }) =>
-          keyAuthorization({ token, accountKey }),
-        dns01: ({ token }) => dns01Value({ token, accountKey }),
+        keyAuthorization: pipe(
+          all({ token: get("token"), accountKey }),
+          keyAuthorization
+        ),
+        dns01: pipe(all({ token: get("token"), accountKey }), dns01Value),
       })
     ),
     identity
@@ -205,15 +208,17 @@ const buildClient =
   (directory) =>
     pipe(
       directory,
-      (dir) =>
-        createTransport({
-          directory: dir,
-          fetch,
+      pipe(
+        all({
+          directory: identity,
+          fetch: () => fetch,
           timeoutMs,
           maxResponseBytes,
           allowedOrigin,
           allowInsecureHttp,
         }),
+        createTransport
+      ),
       assign({
         createAccount:
           ({ signedPost }) =>
@@ -241,7 +246,7 @@ const buildClient =
                 allowedOrigin,
                 allowInsecureHttp,
               }),
-              ({ resolvedUrl, body }) => ({ url: resolvedUrl, account: body })
+              all({ url: get("resolvedUrl"), account: get("body") })
             ),
         createOrder:
           ({ signedPost }) =>
@@ -250,7 +255,7 @@ const buildClient =
               Promise.resolve(domains),
               normalizeDomains,
               map((value) => ({ type: "dns", value })),
-              (identifiers) => ({ identifiers }),
+              objOf("identifiers"),
               when(
                 () => Boolean(notBefore),
                 assign({ notBefore: () => notBefore })
@@ -271,7 +276,7 @@ const buildClient =
                 allowedOrigin,
                 allowInsecureHttp,
               }),
-              ({ resolvedUrl, body }) => ({ url: resolvedUrl, order: body })
+              all({ url: get("resolvedUrl"), order: get("body") })
             ),
         getOrder:
           ({ signedPost }) =>
@@ -298,8 +303,10 @@ const buildClient =
               signedPost,
               get("body")
             ),
-        pollResource: ({ signedPost }) =>
-          pollResourceWith({ signedPost, pollIntervalMs, maxRetryDelayMs }),
+        pollResource: pipe(
+          ({ signedPost }) => ({ signedPost, pollIntervalMs, maxRetryDelayMs }),
+          pollResourceWith
+        ),
         finalizeOrder:
           ({ signedPost }) =>
           ({ accountKey, accountUrl, finalizeUrl, csr }) =>
@@ -423,13 +430,18 @@ const buildClient =
               tryCatch(
                 pipe(
                   tap((info) => onChallenge?.(info)),
-                  (info) =>
-                    triggerChallenge({
+                  pipe(
+                    all({
                       accountKey,
                       accountUrl,
-                      challengeUrl: info.challenge.url,
+                      challengeUrl: get("challenge.url"),
                     }),
-                  () => pollAuthorization({ accountKey, accountUrl, authzUrl }),
+                    triggerChallenge
+                  ),
+                  pipe(
+                    () => ({ accountKey, accountUrl, authzUrl }),
+                    pollAuthorization
+                  ),
                   tap(() => onChallengeCleanup?.(challengeInfo))
                 ),
                 (error, info) =>
@@ -512,8 +524,14 @@ const buildClient =
               normalizeDomains,
               all({ domains: identity, domainKey: () => domainKey }),
               assign({
-                createdOrder: ({ domains: normalized }) =>
-                  createOrder({ accountKey, accountUrl, domains: normalized }),
+                createdOrder: pipe(
+                  all({
+                    accountKey,
+                    accountUrl,
+                    domains: get("domains"),
+                  }),
+                  createOrder
+                ),
               }),
               assign({
                 authorizations: pipe(
@@ -542,38 +560,46 @@ const buildClient =
                 )
               ),
               assign({
-                readyOrder: ({ createdOrder }) =>
-                  pollOrderReady({
+                readyOrder: pipe(
+                  all({
                     accountKey,
                     accountUrl,
-                    orderUrl: createdOrder.url,
+                    orderUrl: get("createdOrder.url"),
                   }),
+                  pollOrderReady
+                ),
               }),
               assign({ csr: createCsr }),
               assign({
                 finalized: switchCase(
                   eq(get("readyOrder.status"), "valid"),
                   get("readyOrder"),
-                  ({ createdOrder, readyOrder, csr }) =>
-                    finalizeOrder({
+                  pipe(
+                    ({ createdOrder, readyOrder, csr }) => ({
                       accountKey,
                       accountUrl,
                       finalizeUrl:
                         readyOrder.finalize ?? createdOrder.order.finalize,
                       csr: csr.base64url,
-                    })
+                    }),
+                    finalizeOrder
+                  )
                 ),
               }),
               assign({
                 validOrder: ({ createdOrder, finalized }) =>
                   pipe(
                     finalized,
-                    unless(eq(get("status"), "valid"), () =>
-                      pollOrder({
-                        accountKey,
-                        accountUrl,
-                        orderUrl: createdOrder.url,
-                      })
+                    unless(
+                      eq(get("status"), "valid"),
+                      pipe(
+                        () => ({
+                          accountKey,
+                          accountUrl,
+                          orderUrl: createdOrder.url,
+                        }),
+                        pollOrder
+                      )
                     )
                   ),
               }),
@@ -583,18 +609,20 @@ const buildClient =
                 )
               ),
               assign({
-                certificate: ({ validOrder }) =>
-                  downloadCertificate({
+                certificate: pipe(
+                  all({
                     accountKey,
                     accountUrl,
-                    certificateUrl: validOrder.certificate,
+                    certificateUrl: get("validOrder.certificate"),
                   }),
+                  downloadCertificate
+                ),
               }),
-              ({ certificate, validOrder, csr, domainKey: key }) => ({
-                certificate,
-                domainKey: key,
-                order: validOrder,
-                csr,
+              all({
+                certificate: get("certificate"),
+                domainKey: get("domainKey"),
+                order: get("validOrder"),
+                csr: get("csr"),
               })
             ),
       }),
@@ -630,14 +658,18 @@ export const createAcmeClient = ({
 } = {}) =>
   pipe(
     Promise.resolve(directory),
-    unless(Boolean, () =>
-      fetchDirectory({
-        directoryUrl,
-        fetch,
-        timeoutMs,
-        maxResponseBytes,
-        allowInsecureHttp,
-      })
+    unless(
+      Boolean,
+      pipe(
+        () => ({
+          directoryUrl,
+          fetch,
+          timeoutMs,
+          maxResponseBytes,
+          allowInsecureHttp,
+        }),
+        fetchDirectory
+      )
     ),
     unless(and(isPlainObject, pipe(get("newNonce"), originOf, Boolean)), () =>
       reject(new Error("Invalid ACME directory: missing valid newNonce URL."))

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFile, stat } from "node:fs/promises";
 import { test } from "node:test";
-import { all, append, assign, get, identity, pipe, tap } from "riocuru";
+import { all, append, assign, get, identity, objOf, pipe, tap } from "riocuru";
 import {
   ensureStateDir,
   exportPrivatePem,
@@ -15,6 +15,9 @@ import {
   writeAtomic,
 } from "../index.js";
 import { joinIn, makeTempDir } from "./helpers.js";
+
+const assertEqual = (expected) => (actual) => assert.equal(actual, expected);
+const readUtf8 = (filePath) => readFile(filePath, "utf8");
 
 const makeSelfSignedCertPem = (days) =>
   execFileSync(
@@ -51,7 +54,7 @@ test("ensureStateDir validates input and creates state directory with 0o700 perm
       pipe(
         target,
         ensureStateDir,
-        tap((resolved) => assert.equal(resolved, target)),
+        tap(assertEqual(target)),
         stat,
         tap((info) => assert.equal(info.mode & 0o777, 0o700))
       )
@@ -65,12 +68,7 @@ test("writeAtomic writes content with requested mode and leaves no .tmp file", (
     tap((filePath) =>
       pipe("atomic-value", writeAtomic({ path: filePath, mode: 0o600 }))
     ),
-    tap(
-      pipe(
-        (p) => readFile(p, "utf8"),
-        (content) => assert.equal(content, "atomic-value")
-      )
-    ),
+    tap(pipe(readUtf8, assertEqual("atomic-value"))),
     tap(pipe(stat, (info) => assert.equal(info.mode & 0o777, 0o600))),
     pipe(append(".tmp"), (tmpPath) =>
       assert.rejects(() => readFile(tmpPath, "utf8"))
@@ -130,11 +128,7 @@ test("loadOrCreateKey creates and reloads private keys for both KeyPair and bare
       ),
     }),
     tap(({ bare, barePath }) =>
-      pipe(
-        barePath,
-        (p) => readFile(p, "utf8"),
-        (diskPem) => assert.equal(exportPrivatePem(bare), diskPem)
-      )
+      pipe(barePath, readUtf8, assertEqual(exportPrivatePem(bare)))
     )
   ));
 
@@ -201,14 +195,14 @@ test("readCert, isCertFresh, and loadOrRenewCertificate manage certificate lifec
     makeTempDir(context),
     all({
       certPath: joinIn("fullchain.pem"),
-      freshPem: () => makeSelfSignedCertPem(90),
+      freshPem: pipe(() => 90, makeSelfSignedCertPem),
       counters: () => ({ renewCalls: 0 }),
     }),
     tap(({ certPath, freshPem }) =>
       pipe(
         certPath,
         readCert,
-        tap((pem) => assert.equal(pem, "")),
+        tap(assertEqual("")),
         () => assert.equal(pipe("", isCertFresh()), false),
         () => assert.equal(pipe("not-a-cert", isCertFresh()), false),
         () => assert.equal(pipe(freshPem, isCertFresh()), true),
@@ -225,7 +219,7 @@ test("readCert, isCertFresh, and loadOrRenewCertificate manage certificate lifec
               pipe(
                 freshPem,
                 tap(() => (counters.renewCalls += 1)),
-                (certificate) => ({ certificate })
+                objOf("certificate")
               ),
           },
           loadOrRenewCertificate()
@@ -237,7 +231,7 @@ test("readCert, isCertFresh, and loadOrRenewCertificate manage certificate lifec
         tap(() => assert.equal(counters.renewCalls, 1)),
         tap(() => assert.equal(issued, freshPem)),
         readCert,
-        tap((onDisk) => assert.equal(onDisk, freshPem)),
+        tap(assertEqual(freshPem)),
         () => stat(certPath),
         tap((info) => assert.equal(info.mode & 0o777, 0o644))
       )
@@ -251,7 +245,7 @@ test("readCert, isCertFresh, and loadOrRenewCertificate manage certificate lifec
               pipe(
                 "should-not-run",
                 tap(() => (counters.renewCalls += 1)),
-                (certificate) => ({ certificate })
+                objOf("certificate")
               ),
           },
           loadOrRenewCertificate({ renewBeforeDays: 30 })

@@ -5,7 +5,18 @@ import { writeFile } from "node:fs/promises";
 import { createServer as createHttpsServer } from "node:https";
 import { test } from "node:test";
 import { connect as connectTls } from "node:tls";
-import { append, assign, callProp, first, get, pipe, tap } from "riocuru";
+import {
+  all,
+  append,
+  assign,
+  callProp,
+  first,
+  get,
+  identity,
+  objOf,
+  pipe,
+  tap,
+} from "riocuru";
 import {
   createAcmeClient,
   createAcmeServer,
@@ -17,22 +28,33 @@ import {
 } from "../index.js";
 import { closeHttpServer, joinIn, makeTempDir } from "./helpers.js";
 
+const assertEqual = (expected) => (actual) => assert.equal(actual, expected);
+const waitFor = (event) => (emitter) => once(emitter, event);
+const deleteFrom = (map) => (key) => map.delete(key);
+const registerAfter = (context) => (fn) => context.after(fn);
+const writeUtf8 = (content) => (filePath) => writeFile(filePath, content, "utf8");
+
 const verifyTlsHandshake = ({ port, servername, ca }) =>
   new Promise((resolveHandshake, rejectHandshake) =>
     pipe(
-      () => connectTls({ host: "127.0.0.1", port, servername, ca }),
+      () => ({ host: "127.0.0.1", port, servername, ca }),
+      connectTls,
       tap(callProp("once", "error", rejectHandshake)),
-      tap((socket) =>
-        socket.once(
-          "secureConnect",
-          pipe(
-            () => ({
-              authorized: socket.authorized,
-              peerCert: socket.getPeerCertificate(),
-            }),
-            tap(() => socket.end()),
-            resolveHandshake
-          )
+      tap(
+        pipe(
+          all({
+            socket: identity,
+            listener: (socket) =>
+              pipe(
+                () => ({
+                  authorized: socket.authorized,
+                  peerCert: socket.getPeerCertificate(),
+                }),
+                tap(() => socket.end()),
+                resolveHandshake
+              ),
+          }),
+          ({ socket, listener }) => socket.once("secureConnect", listener)
         )
       )
     )()
@@ -44,24 +66,24 @@ const startAppHttpsServer = pipe(
       pipe(res, tap(callProp("writeHead", 200)), tap(callProp("end", "ok")))
     ),
   tap(callProp("listen", 0, "127.0.0.1")),
-  tap((server) => once(server, "listening"))
+  tap(waitFor("listening"))
 );
 
 const challengeHandlersFor = (challenges) => ({
   onChallenge: ({ token, keyAuthorization }) =>
     challenges.set(token, keyAuthorization),
-  onChallengeCleanup: pipe(get("token"), (token) => challenges.delete(token)),
+  onChallengeCleanup: pipe(get("token"), deleteFrom(challenges)),
 });
 
 test("integration: issues, serves TLS, verifies X.509 chain, and revokes (kid & jwk) without Docker", (context) =>
   pipe(
     () => new Map(),
-    (challenges) => ({ challenges }),
+    objOf("challenges"),
     assign({
       challengeServer: pipe(
         get("challenges"),
         startChallengeHttpServer({ port: 0 }),
-        tap((server) => context.after(closeHttpServer(server)))
+        tap(pipe(closeHttpServer, registerAfter(context)))
       ),
     }),
     assign({
@@ -74,16 +96,23 @@ test("integration: issues, serves TLS, verifies X.509 chain, and revokes (kid & 
       ),
     }),
     assign({
-      client: ({ acmeServer }) =>
-        createAcmeClient({
-          directoryUrl: acmeServer.directoryUrl,
+      client: pipe(
+        all({
+          directoryUrl: get("acmeServer.directoryUrl"),
           pollIntervalMs: 5,
         }),
+        createAcmeClient
+      ),
       accountKey: generateAccountKey,
-      domainKey: () => generateDomainKey({ type: "ec", namedCurve: "P-384" }),
+      domainKey: pipe(
+        () => ({ type: "ec", namedCurve: "P-384" }),
+        generateDomainKey
+      ),
       es512Key: () => generateKeyPairSync("ec", { namedCurve: "P-521" }),
-      rsaDomainKey: () =>
-        generateDomainKey({ type: "rsa", modulusLength: 3072 }),
+      rsaDomainKey: pipe(
+        () => ({ type: "rsa", modulusLength: 3072 }),
+        generateDomainKey
+      ),
     }),
     assign({
       acct: ({ client, accountKey }) =>
@@ -155,16 +184,18 @@ test("integration: issues, serves TLS, verifies X.509 chain, and revokes (kid & 
             cert: issued.certificate,
           }),
           startAppHttpsServer,
-          tap((server) => context.after(closeHttpServer(server)))
+          tap(pipe(closeHttpServer, registerAfter(context)))
         )(),
     }),
     assign({
-      tlsInfo: ({ httpsServer, acmeServer }) =>
-        verifyTlsHandshake({
+      tlsInfo: pipe(
+        ({ httpsServer, acmeServer }) => ({
           port: httpsServer.address().port,
           servername: "api.localhost.localdomain",
           ca: acmeServer.caCertPem,
         }),
+        verifyTlsHandshake
+      ),
     }),
     tap(({ tlsInfo }) => assert.equal(tlsInfo.authorized, true)),
     tap(({ tlsInfo }) =>
@@ -205,28 +236,28 @@ test("integration: issues, serves TLS, verifies X.509 chain, and revokes (kid & 
 test("integration: manageCertificate issues, persists, and renews against createAcmeServer", (context) =>
   pipe(
     () => new Map(),
-    (challenges) => ({ challenges }),
+    objOf("challenges"),
     assign({
       stateDir: () => pipe("acme-int-mgr-", makeTempDir(context)),
       shortStateDir: () => pipe("acme-int-short-", makeTempDir(context)),
       challengeServer: pipe(
         get("challenges"),
         startChallengeHttpServer({ port: 0 }),
-        tap((server) => context.after(closeHttpServer(server)))
+        tap(pipe(closeHttpServer, registerAfter(context)))
       ),
     }),
     assign({
       acmeServer: pipe(
         get("challengeServer"),
         callProp("address"),
-        ({ port }) => ({ httpPort: port, certValidityDays: 60 }),
+        all({ httpPort: get("port"), certValidityDays: 60 }),
         createAcmeServer,
         tap((server) => context.after(() => server.close()))
       ),
       shortAcme: pipe(
         get("challengeServer"),
         callProp("address"),
-        ({ port }) => ({ httpPort: port, certValidityDays: 10 }),
+        all({ httpPort: get("port"), certValidityDays: 10 }),
         createAcmeServer,
         tap((server) => context.after(() => server.close()))
       ),
@@ -273,28 +304,16 @@ test("integration: manageCertificate issues, persists, and renews against create
           )
       )
     ),
-    tap(
-      pipe(get("managed"), callProp("checkAndRenew"), (renewed) =>
-        assert.equal(renewed, false)
-      )
-    ),
+    tap(pipe(get("managed"), callProp("checkAndRenew"), assertEqual(false))),
     tap(({ shortManaged }) =>
       pipe([], (events) =>
         pipe(
           () => shortManaged.checkAndRenew((next) => events.push(next)),
-          tap((renewed) => assert.equal(renewed, true)),
+          tap(assertEqual(true)),
           tap(() => assert.equal(events.length, 1))
         )()
       )
     ),
-    tap(
-      pipe(get("stateDir"), joinIn("fullchain.pem"), (p) =>
-        writeFile(p, "", "utf8")
-      )
-    ),
-    tap(
-      pipe(get("managed"), callProp("checkAndRenew"), (renewed) =>
-        assert.equal(renewed, true)
-      )
-    )
+    tap(pipe(get("stateDir"), joinIn("fullchain.pem"), writeUtf8(""))),
+    tap(pipe(get("managed"), callProp("checkAndRenew"), assertEqual(true)))
   )());

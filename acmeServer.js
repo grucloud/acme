@@ -26,6 +26,7 @@ import {
   lte,
   map,
   not,
+  objOf,
   or,
   pick,
   pipe,
@@ -109,9 +110,11 @@ const DER_ECDSA_SHA384_ALG = der.derSequence([
 const DER_BOOL_TRUE = Buffer.from([0x01, 0x01, 0xff]);
 const CA_COMMON_NAME = "Acme Test CA";
 
+const mapGet = (map) => (key) => map.get(key);
+
 const reject = (error) => Promise.reject(error);
 
-const acmeError = (status, code, detail) =>
+const acmeError = ({ status, code, detail }) =>
   Object.assign(new Error(detail), {
     status,
     type: `${ACME_ERR}${code}`,
@@ -119,7 +122,7 @@ const acmeError = (status, code, detail) =>
   });
 
 const failAcme = (status, code, detail) => () =>
-  reject(acmeError(status, code, detail));
+  reject(acmeError({ status, code, detail }));
 
 // --- Pure-Node ASN.1 TLV reader & X.509 v3 certificate builder ---
 
@@ -129,7 +132,7 @@ const readTlvLength = ({ buf, offset }) =>
     callProp("at", offset + 1),
     switchCase(
       eq((lenByte) => lenByte & 0x80, 0),
-      (lenByte) => ({ length: lenByte, headerLen: 2 }),
+      all({ length: identity, headerLen: 2 }),
       pipe(
         (lenByte) => lenByte & 0x7f,
         switchCase(
@@ -204,7 +207,7 @@ const extractSpkiFromCsr = pipe(
   pipe(get("content"), readTlv(0)),
   assertTag(0x30),
   get("content"),
-  (info) => ({ info }),
+  objOf("info"),
   assign({ version: pipe(get("info"), readTlv(0)) }),
   assign({ subject: ({ info, version }) => pipe(info, readTlv(version.next)) }),
   assign({ spki: ({ info, subject }) => pipe(info, readTlv(subject.next)) }),
@@ -252,7 +255,15 @@ const randomSerialDer = () =>
   pipe(
     16,
     randomBytes,
-    tap((buf) => buf.writeUInt8((buf[0] & 0x7f) | 0x01, 0)),
+    tap(
+      pipe(
+        all({
+          buf: identity,
+          byte: (buf) => (buf[0] & 0x7f) | 0x01,
+        }),
+        ({ buf, byte }) => buf.writeUInt8(byte, 0)
+      )
+    ),
     der.derTag(0x02)
   );
 
@@ -303,7 +314,7 @@ const leafSubjectForDomains = pipe(
       pipe((d) => Buffer.byteLength(d, "utf8"), lte(identity, MAX_CN_BYTES))
     ),
     nameForCn,
-    () => der.derSequence([])
+    pipe(() => [], der.derSequence)
   )
 );
 
@@ -395,8 +406,14 @@ const mintNonce = (state) =>
 
 const writeResponse = ({ state, status, headers, body = "" }) =>
   pipe(
-    tap((res) =>
-      res.writeHead(status, { "Replay-Nonce": mintNonce(state), ...headers })
+    tap(
+      pipe(
+        all({
+          res: identity,
+          headers: () => ({ "Replay-Nonce": mintNonce(state), ...headers }),
+        }),
+        ({ res, headers: resHeaders }) => res.writeHead(status, resHeaders)
+      )
     ),
     tap(callProp("end", body))
   );
@@ -448,7 +465,7 @@ const decodeJwsPayload = tryCatch(
     get("payload"),
     switchCase(
       isEmpty,
-      () => "",
+      "",
       pipe((b64) => Buffer.from(b64, "base64url").toString("utf8"), JSON.parse)
     )
   ),
@@ -498,7 +515,7 @@ const verifyJwsSignature = ({ jws, header, publicKey }) =>
   pipe(
     header,
     get("alg"),
-    (alg) => VERIFY_SPECS.get(alg),
+    mapGet(VERIFY_SPECS),
     switchCase(
       callProp("matchesKey", publicKey),
       (spec) =>
@@ -1032,7 +1049,7 @@ const handleRevokeCert = (state) =>
     () => ({ status: 200, body: "" })
   );
 
-const handlePostAsGet = (lookup, toResult) =>
+const handlePostAsGet = ({ lookup, toResult }) =>
   pipe(
     requireKidAccount,
     requirePostAsGet,
@@ -1050,41 +1067,48 @@ const dispatchPost = (state) =>
     eq(get("pathname"), "/revoke-cert"),
     handleRevokeCert(state),
     pipe(get("pathname"), (p) => state.authzs.has(p)),
-    handlePostAsGet(
-      (p) => state.authzs.get(p),
-      (entry) => ({
+    handlePostAsGet({
+      lookup: mapGet(state.authzs),
+      toResult: (entry) => ({
         status: 200,
         headers: { "Retry-After": "0" },
         body: entry.authz,
-      })
-    ),
+      }),
+    }),
     pipe(get("pathname"), (p) => state.challenges.has(p)),
     handleChallenge(state),
     pipe(get("pathname"), (p) => state.orders.has(p)),
-    handlePostAsGet(
-      (p) => state.orders.get(p),
-      (entry) => ({
+    handlePostAsGet({
+      lookup: mapGet(state.orders),
+      toResult: (entry) => ({
         status: 200,
         headers: { "Retry-After": "0" },
         body: entry.order,
-      })
-    ),
+      }),
+    }),
     and(
       pipe(get("pathname"), callProp("endsWith", FINALIZE_SUFFIX)),
       pipe(get("pathname"), finalizeOrderPath, (p) => state.orders.has(p))
     ),
     handleFinalize(state),
     pipe(get("pathname"), (p) => state.certsByUrl.has(p)),
-    handlePostAsGet(
-      (p) => state.certsByUrl.get(p),
-      (record) => ({
+    handlePostAsGet({
+      lookup: mapGet(state.certsByUrl),
+      toResult: (record) => ({
         status: 200,
         headers: { "Content-Type": "application/pem-certificate-chain" },
         body: record.chainPem,
-      })
-    ),
-    ({ pathname }) =>
-      reject(acmeError(404, "malformed", `Unknown ACME endpoint: ${pathname}`))
+      }),
+    }),
+    pipe(
+      ({ pathname }) => ({
+        status: 404,
+        code: "malformed",
+        detail: `Unknown ACME endpoint: ${pathname}`,
+      }),
+      acmeError,
+      reject
+    )
   );
 
 const handlePost =
@@ -1102,45 +1126,6 @@ const handlePost =
       dispatchPost(state),
       (result) => pipe(res, sendResult({ state, result }))
     );
-
-const handleRequest = (state) => (req, res) =>
-  pipe(
-    { req, res },
-    tryCatch(
-      pipe(
-        assign({
-          pathname: ({ req: request }) =>
-            new URL(request.url, state.baseUrl).pathname,
-        }),
-        switchCase(
-          and(eq(get("req.method"), "GET"), eq(get("pathname"), "/directory")),
-          pipe(
-            get("res"),
-            sendResult({
-              state,
-              result: { status: 200, body: directoryBodyOf(state) },
-            })
-          ),
-          and(
-            pipe(get("req.method"), isIn(["GET", "HEAD"])),
-            eq(get("pathname"), "/new-nonce")
-          ),
-          pipe(get("res"), sendNewNonce(state)),
-          eq(get("req.method"), "POST"),
-          handlePost(state),
-          ({ res: response, pathname }) =>
-            pipe(
-              response,
-              sendProblem({
-                state,
-                err: acmeError(404, "malformed", `Not found: ${pathname}`),
-              })
-            )
-        )
-      ),
-      (err, { res: response }) => pipe(response, sendProblem({ state, err }))
-    )
-  );
 
 const closeServer = (server) => () =>
   new Promise((resolveClose) =>
@@ -1182,7 +1167,7 @@ export const createAcmeServer = ({
       certsByUrl: () => new Map(),
       certsByDer: () => new Map(),
       ca: createTestCa,
-      server: () => createHttpServer({}),
+      server: pipe(() => ({}), createHttpServer),
     }),
     tap(({ server }) => server.listen(port, host)),
     tap(({ server }) => once(server, "listening")),
@@ -1195,7 +1180,55 @@ export const createAcmeServer = ({
         prepend(`http://${formatHost(host)}:`)
       ),
     }),
-    tap((state) => state.server.on("request", handleRequest(state))),
+    tap((state) =>
+      state.server.on("request", (req, res) =>
+        pipe(
+          { req, res },
+          tryCatch(
+            pipe(
+              assign({
+                pathname: ({ req: request }) =>
+                  new URL(request.url, state.baseUrl).pathname,
+              }),
+              switchCase(
+                and(
+                  eq(get("req.method"), "GET"),
+                  eq(get("pathname"), "/directory")
+                ),
+                pipe(
+                  get("res"),
+                  sendResult({
+                    state,
+                    result: { status: 200, body: directoryBodyOf(state) },
+                  })
+                ),
+                and(
+                  pipe(get("req.method"), isIn(["GET", "HEAD"])),
+                  eq(get("pathname"), "/new-nonce")
+                ),
+                pipe(get("res"), sendNewNonce(state)),
+                eq(get("req.method"), "POST"),
+                handlePost(state),
+                ({ res: response, pathname }) =>
+                  pipe(
+                    response,
+                    sendProblem({
+                      state,
+                      err: acmeError({
+                        status: 404,
+                        code: "malformed",
+                        detail: `Not found: ${pathname}`,
+                      }),
+                    })
+                  )
+              )
+            ),
+            (err, { res: response }) =>
+              pipe(response, sendProblem({ state, err }))
+          )
+        )
+      )
+    ),
     all({
       url: get("baseUrl"),
       directoryUrl: pipe(get("baseUrl"), append("/directory")),

@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { text } from "node:stream/consumers";
 import { test } from "node:test";
 import {
+  all,
   and,
   append,
   assign,
@@ -12,6 +13,7 @@ import {
   eq,
   every,
   find,
+  first,
   forEach,
   get,
   gt,
@@ -21,6 +23,7 @@ import {
   lt,
   map,
   not,
+  objOf,
   or,
   pipe,
   pluck,
@@ -47,6 +50,13 @@ import {
   sendNonce,
   sendWithNonce,
 } from "./helpers.js";
+
+const assertEqual = (expected) => (actual) => assert.equal(actual, expected);
+const waitFor = (event) => (emitter) => once(emitter, event);
+const registerAfter = (context) => (fn) => context.after(fn);
+const pushTo = (arr) => (item) => arr.push(item);
+const fetchUrl = (url) => globalThis.fetch(url);
+const fetchWith = (init) => (url) => globalThis.fetch(url, init);
 
 const HASH_BY_ALG = { ES384: "sha384", ES512: "sha512", RS256: "sha256" };
 
@@ -87,7 +97,11 @@ const createVerifyRequestJws =
               switchCase(
                 () => header.kid,
                 () => state.accounts.get(header.kid).publicKey,
-                () => createPublicKey({ key: header.jwk, format: "jwk" })
+                () =>
+                  pipe(
+                    () => ({ key: header.jwk, format: "jwk" }),
+                    createPublicKey
+                  )()
               )(),
           }),
           tap(({ jws, header, publicKey }) =>
@@ -105,22 +119,21 @@ const createVerifyRequestJws =
                     key: publicKey,
                     dsaEncoding: switchCase(
                       () => header.alg.startsWith("ES"),
-                      () => "ieee-p1363",
-                      () => undefined
+                      "ieee-p1363",
+                      undefined
                     )(),
                   },
                   Buffer.from(jws.signature, "base64url")
                 ),
-              (valid) => assert.equal(valid, true)
+              assertEqual(true)
             )
           ),
-          ({ jws, header, publicKey }) => ({
+          all({
             badNonce: false,
-            header,
-            publicKey,
+            header: get("header"),
+            publicKey: get("publicKey"),
             payload: pipe(
-              jws,
-              get("payload"),
+              get("jws.payload"),
               unless(
                 eq(identity, ""),
                 pipe(
@@ -141,7 +154,7 @@ const createPollHeaders = ({ retryAfterHeader = "0" }) =>
     switchCase(
       eq(identity, ""),
       () => ({}),
-      (value) => ({ "Retry-After": value })
+      objOf("Retry-After")
     )
   );
 
@@ -419,8 +432,8 @@ const createHandleVerifiedPost =
             order: ({ id, orderUrl, authzUrls }) => ({
               status: switchCase(
                 () => immediateValidOrder,
-                () => "valid",
-                () => "pending"
+                "valid",
+                "pending"
               )(),
               identifiers: payload.identifiers,
               authorizations: authzUrls,
@@ -465,7 +478,7 @@ const createHandleVerifiedPost =
             })
         ),
       () => state.authzs.has(url),
-      () => handleAuthzPoll({ res, url }),
+      pipe(() => ({ res, url }), handleAuthzPoll),
       () => state.challenges.has(url),
       () =>
         pipe(
@@ -497,7 +510,7 @@ const createHandleVerifiedPost =
                 },
               }),
             pipe(
-              tap(() => assert.ok(gt(payload.csr.length, 20)())),
+              tap(pipe(() => gt(payload.csr.length, 20)(), assert.ok)),
               tap((entry) => (entry.finalized = true)),
               tap((entry) => (entry.order.status = "processing")),
               (entry) => sendJson(res)({ status: 200, body: entry.order })
@@ -505,16 +518,18 @@ const createHandleVerifiedPost =
           )
         ),
       () => state.orders.has(url),
-      () => handleOrderPoll({ res, url }),
+      pipe(() => ({ res, url }), handleOrderPoll),
       () => state.certificates.has(url),
-      () =>
-        sendCertificate({
+      pipe(
+        () => ({
           res,
           nextNonce,
           certificates: state.certificates,
           url,
           contentType: overrideCertificateContentType,
         }),
+        sendCertificate
+      ),
       eq(() => req.url, "/revoke-cert"),
       pipe(
         tap(() => state.revocations.push(payload)),
@@ -542,7 +557,10 @@ const createHandlePost =
     pipe(
       req,
       text,
-      (rawBody) => verifyRequestJws({ rawBody, expectedUrl: url }),
+      pipe(
+        (rawBody) => ({ rawBody, expectedUrl: url }),
+        verifyRequestJws
+      ),
       switchCase(
         or(get("badNonce"), () => state.badNonceRemaining.includes(req.url)),
         pipe(
@@ -570,7 +588,10 @@ const createHandlePost =
             })
         ),
         ({ payload, publicKey }) =>
-          handleVerifiedPost({ req, res, url, payload, publicKey })
+          pipe(
+            () => ({ req, res, url, payload, publicKey }),
+            handleVerifiedPost
+          )()
       )
     );
 
@@ -623,33 +644,41 @@ const listenMock = ({
                 errorResponseOn,
                 get([req.url]),
                 ({ status, contentType, body }) =>
-                  sendWithNonce({
-                    res,
-                    nextNonce,
-                    status,
-                    contentType: contentType ?? "text/plain",
-                    body,
-                  })
+                  pipe(
+                    () => ({
+                      res,
+                      nextNonce,
+                      status,
+                      contentType: contentType ?? "text/plain",
+                      body,
+                    }),
+                    sendWithNonce
+                  )()
               ),
             and(eq(get("req.method"), "GET"), eq(get("req.url"), "/directory")),
-            () =>
-              sendDirectory({
+            pipe(
+              () => ({
                 res,
                 baseUrl: state.baseUrl,
                 overrides: overrideDirectory,
               }),
+              sendDirectory
+            ),
             and(
               eq(get("req.method"), "HEAD"),
               eq(get("req.url"), "/new-nonce")
             ),
-            () => sendNonce({ res, nextNonce, override: injectReplayNonce }),
+            pipe(
+              () => ({ res, nextNonce, override: injectReplayNonce }),
+              sendNonce
+            ),
             handlePost
           )
         )
       ),
     tap(callProp("listen", 0, "127.0.0.1")),
-    tap((server) => once(server, "listening")),
-    tap((server) => context.after(closeHttpServer(server))),
+    tap(waitFor("listening")),
+    tap(pipe(closeHttpServer, registerAfter(context))),
     tap(
       (server) => (state.baseUrl = `http://127.0.0.1:${server.address().port}`)
     ),
@@ -660,7 +689,7 @@ const listenMock = ({
     })
   )();
 
-const startMockAcme = (context, options = {}) =>
+const startMockAcme = ({ context, ...options }) =>
   pipe(
     { ...options, context },
     assign({ state: createMockState, pollHeadersOf: createPollHeaders }),
@@ -678,19 +707,32 @@ const startMockAcme = (context, options = {}) =>
     listenMock
   );
 
-const setupClient = (mockOpts = {}, clientOpts = {}) =>
+const startMockAcmeFor = (mockOpts) => (context) =>
+  startMockAcme({ ...mockOpts, context });
+
+const setupClient = ({ mockOpts = {}, clientOpts = {} } = {}) =>
   pipe(
-    (ctx) => startMockAcme(ctx, mockOpts),
+    startMockAcmeFor(mockOpts),
     assign({
-      client: ({ directoryUrl }) =>
-        createAcmeClient({ directoryUrl, pollIntervalMs: 1, ...clientOpts }),
+      client: pipe(
+        ({ directoryUrl }) => ({
+          directoryUrl,
+          pollIntervalMs: 1,
+          ...clientOpts,
+        }),
+        createAcmeClient
+      ),
       accountKey: generateAccountKey,
     })
   );
 
-const setupAccount = (mockOpts = {}, clientOpts = {}, accountOpts = {}) =>
+const setupAccount = ({
+  mockOpts = {},
+  clientOpts = {},
+  accountOpts = {},
+} = {}) =>
   pipe(
-    setupClient(mockOpts, clientOpts),
+    setupClient({ mockOpts, clientOpts }),
     assign({
       acct: ({ client, accountKey }) =>
         client.createAccount({ accountKey, ...accountOpts }),
@@ -728,9 +770,7 @@ test(
           domainKey,
           challengeType: "http-01",
           onChallenge: (info) => presented.push(info),
-          onChallengeCleanup: pipe(get("domain"), (domain) =>
-            cleaned.push(domain)
-          ),
+          onChallengeCleanup: pipe(get("domain"), pushTo(cleaned)),
         }),
     }),
     tap(({ presented }) => assert.equal(presented.length, 2)),
@@ -771,12 +811,14 @@ test(
           accountUrl: acct.url,
           domains: ["tadispo.example"],
           challengeType: "dns-01",
-          onChallenge: ({ domain, token, dns01 }) =>
-            dnsRecords.push({
+          onChallenge: pipe(
+            ({ domain, token, dns01 }) => ({
               domain,
               dns01,
               expected: dns01Value({ token, accountKey }),
             }),
+            pushTo(dnsRecords)
+          ),
         }),
     }),
     tap(({ dnsRecords }) => assert.equal(dnsRecords.length, 1)),
@@ -791,7 +833,7 @@ test(
 test(
   "client automatically retries once on badNonce",
   pipe(
-    setupAccount({ injectBadNonceOn: ["/new-order"] }),
+    setupAccount({ mockOpts: { injectBadNonceOn: ["/new-order"] } }),
     ({ client, accountKey, acct }) =>
       client.createOrder({
         accountKey,
@@ -805,7 +847,7 @@ test(
 test(
   "obtainCertificate cleans up challenges and rejects when authorization fails",
   pipe(
-    setupAccount({ failChallengeFor: "bad.example" }),
+    setupAccount({ mockOpts: { failChallengeFor: "bad.example" } }),
     assign({ cleaned: () => [] }),
     tap(({ client, accountKey, acct, cleaned }) =>
       assert.rejects(
@@ -814,7 +856,7 @@ test(
             accountKey,
             accountUrl: acct.url,
             domains: ["bad.example"],
-            onChallengeCleanup: pipe(get("domain"), (d) => cleaned.push(d)),
+            onChallengeCleanup: pipe(get("domain"), pushTo(cleaned)),
           }),
         /Invalid response from bad\.example/
       )
@@ -827,7 +869,7 @@ test(
   "revokeCertificate sends leaf DER base64url to revokeCert endpoint",
   pipe(
     setupAccount(),
-    assign({ leafBytes: () => Buffer.from("sample-leaf-der") }),
+    assign({ leafBytes: pipe(() => "sample-leaf-der", Buffer.from) }),
     assign({
       response: ({ client, accountKey, acct, leafBytes }) =>
         client.revokeCertificate({
@@ -864,8 +906,10 @@ test("rejects cross-origin server URLs (SSRF protection) and disables HTTP redir
       pipe(
         context,
         setupAccount({
-          overrideDirectory: {
-            newOrder: "http://169.254.169.254/latest/meta-data",
+          mockOpts: {
+            overrideDirectory: {
+              newOrder: "http://169.254.169.254/latest/meta-data",
+            },
           },
         }),
         ({ client, accountKey, acct }) =>
@@ -883,7 +927,9 @@ test("rejects cross-origin server URLs (SSRF protection) and disables HTTP redir
       pipe(
         context,
         setupAccount({
-          overrideAuthzUrl: "http://169.254.169.254/latest/meta-data",
+          mockOpts: {
+            overrideAuthzUrl: "http://169.254.169.254/latest/meta-data",
+          },
         }),
         assign({
           orderRes: ({ client, accountKey, acct }) =>
@@ -908,17 +954,17 @@ test("rejects cross-origin server URLs (SSRF protection) and disables HTTP redir
       pipe([], (fetchCalls) =>
         pipe(
           context,
-          setupAccount(
-            { redirectOn: ["/new-order"] },
-            {
-              fetch: (url, init) =>
+          setupAccount({
+            mockOpts: { redirectOn: ["/new-order"] },
+            clientOpts: {
+              fetch: (...args) =>
                 pipe(
-                  url,
-                  tap(() => fetchCalls.push(init)),
-                  (target) => globalThis.fetch(target, init)
+                  args,
+                  tap(pipe(get(1), pushTo(fetchCalls))),
+                  ([url, init]) => globalThis.fetch(url, init)
                 ),
-            }
-          ),
+            },
+          }),
           tap(({ client, accountKey, acct }) =>
             assert.rejects(() =>
               client.createOrder({
@@ -928,8 +974,11 @@ test("rejects cross-origin server URLs (SSRF protection) and disables HTTP redir
               })
             )
           ),
-          tap(() =>
-            assert.ok(pipe(fetchCalls, every(eq(get("redirect"), "error"))))
+          tap(
+            pipe(
+              () => pipe(fetchCalls, every(eq(get("redirect"), "error"))),
+              assert.ok
+            )
           )
         )
       )
@@ -940,10 +989,10 @@ test("clamps excessive Retry-After delays to maxRetryDelayMs and times out stall
     () =>
       pipe(
         context,
-        setupAccount(
-          { retryAfterHeader: "1", pollsBeforeValid: 2 },
-          { maxRetryDelayMs: 5 }
-        ),
+        setupAccount({
+          mockOpts: { retryAfterHeader: "1", pollsBeforeValid: 2 },
+          clientOpts: { maxRetryDelayMs: 5 },
+        }),
         assign({ start: () => Date.now() }),
         assign({
           result: ({ client, accountKey, acct }) =>
@@ -955,12 +1004,15 @@ test("clamps excessive Retry-After delays to maxRetryDelayMs and times out stall
             }),
         }),
         tap(({ result }) => assert.equal(result.order.status, "valid")),
-        tap(({ start }) => assert.ok(lt(Date.now() - start, 500)()))
+        tap(pipe(({ start }) => lt(Date.now() - start, 500)(), assert.ok))
       ),
     () =>
       pipe(
         context,
-        setupClient({ stallOn: ["/new-account"] }, { timeoutMs: 25 }),
+        setupClient({
+          mockOpts: { stallOn: ["/new-account"] },
+          clientOpts: { timeoutMs: 25 },
+        }),
         ({ client, accountKey }) =>
           assert.rejects(
             () => client.createAccount({ accountKey }),
@@ -977,7 +1029,7 @@ test("clamps excessive Retry-After delays to maxRetryDelayMs and times out stall
 test(
   "rejects invalid challenge tokens from ACME server before invoking onChallenge",
   pipe(
-    setupAccount({ injectChallengeToken: "../../evil" }),
+    setupAccount({ mockOpts: { injectChallengeToken: "../../evil" } }),
     assign({ runtime: () => ({ called: false }) }),
     tap(({ client, accountKey, acct, runtime }) =>
       assert.rejects(
@@ -999,7 +1051,9 @@ test(
   "handles concurrent getAuthorizations requests without nonce collisions",
   pipe(
     setupAccount({
-      injectBadNonceOn: ["/authz/1-0", "/authz/1-0", "/authz/1-1"],
+      mockOpts: {
+        injectBadNonceOn: ["/authz/1-0", "/authz/1-0", "/authz/1-1"],
+      },
     }),
     assign({
       orderRes: ({ client, accountKey, acct }) =>
@@ -1025,11 +1079,13 @@ test(
   "preserves plain-text HTTP error bodies without corrupting Error properties",
   pipe(
     setupAccount({
-      errorResponseOn: {
-        "/new-order": {
-          status: 502,
-          contentType: "text/plain",
-          body: "Bad Gateway",
+      mockOpts: {
+        errorResponseOn: {
+          "/new-order": {
+            status: 502,
+            contentType: "text/plain",
+            body: "Bad Gateway",
+          },
         },
       },
     }),
@@ -1057,7 +1113,7 @@ test("rejects missing Location headers and missing accountUrl on kid endpoints",
     () =>
       pipe(
         context,
-        setupClient({ omitLocationOn: ["/new-account"] }),
+        setupClient({ mockOpts: { omitLocationOn: ["/new-account"] } }),
         ({ client, accountKey }) =>
           assert.rejects(
             () => client.createAccount({ accountKey }),
@@ -1067,7 +1123,7 @@ test("rejects missing Location headers and missing accountUrl on kid endpoints",
     () =>
       pipe(
         context,
-        setupAccount({ omitLocationOn: ["/new-order"] }),
+        setupAccount({ mockOpts: { omitLocationOn: ["/new-order"] } }),
         tap(({ client, accountKey, acct }) =>
           assert.rejects(
             () =>
@@ -1091,7 +1147,7 @@ test("rejects missing Location headers and missing accountUrl on kid endpoints",
 test(
   "waits for order status ready before calling finalize in obtainCertificate",
   pipe(
-    setupAccount({ delayOrderReady: true }),
+    setupAccount({ mockOpts: { delayOrderReady: true } }),
     ({ client, accountKey, acct }) =>
       client.obtainCertificate({
         accountKey,
@@ -1106,13 +1162,13 @@ test(
 test(
   "supports HTTP-date format in Retry-After header",
   pipe(
-    setupAccount(
-      {
+    setupAccount({
+      mockOpts: {
         pollsBeforeValid: 2,
         retryAfterHeader: () => new Date(Date.now() + 20).toUTCString(),
       },
-      { pollIntervalMs: 800, maxRetryDelayMs: 200 }
-    ),
+      clientOpts: { pollIntervalMs: 800, maxRetryDelayMs: 200 },
+    }),
     assign({ start: () => Date.now() }),
     assign({
       result: ({ client, accountKey, acct }) =>
@@ -1124,7 +1180,7 @@ test(
         }),
     }),
     tap(({ result }) => assert.equal(result.order.status, "valid")),
-    tap(({ start }) => assert.ok(lt(Date.now() - start, 500)()))
+    tap(pipe(({ start }) => lt(Date.now() - start, 500)(), assert.ok))
   )
 );
 
@@ -1158,16 +1214,17 @@ test("enforces maxResponseBytes limit and rejects malformed Replay-Nonce headers
   pipe(
     () =>
       pipe(
-        () =>
-          startMockAcme(context, {
-            errorResponseOn: {
-              "/directory": {
-                status: 200,
-                contentType: "application/json",
-                body: JSON.stringify({ pad: "x".repeat(512) }),
-              },
+        () => ({
+          context,
+          errorResponseOn: {
+            "/directory": {
+              status: 200,
+              contentType: "application/json",
+              body: JSON.stringify({ pad: "x".repeat(512) }),
             },
-          }),
+          },
+        }),
+        startMockAcme,
         ({ directoryUrl }) =>
           assert.rejects(
             () => createAcmeClient({ directoryUrl, maxResponseBytes: 64 }),
@@ -1177,7 +1234,9 @@ test("enforces maxResponseBytes limit and rejects malformed Replay-Nonce headers
     () =>
       pipe(
         context,
-        setupClient({ injectReplayNonce: "bad nonce with spaces!" }),
+        setupClient({
+          mockOpts: { injectReplayNonce: "bad nonce with spaces!" },
+        }),
         ({ client, accountKey }) =>
           assert.rejects(() => client.createAccount({ accountKey }), /nonce/i)
       )
@@ -1188,7 +1247,11 @@ test("validates cross-origin Location headers and resolves relative Location pat
     () =>
       pipe(
         context,
-        setupClient({ overrideAccountLocation: "https://evil.example/acct/1" }),
+        setupClient({
+          mockOpts: {
+            overrideAccountLocation: "https://evil.example/acct/1",
+          },
+        }),
         ({ client, accountKey }) =>
           assert.rejects(() => client.createAccount({ accountKey }), /origin/i)
       ),
@@ -1196,8 +1259,10 @@ test("validates cross-origin Location headers and resolves relative Location pat
       pipe(
         context,
         setupAccount({
-          overrideAccountLocation: "/acct/1",
-          overrideOrderLocation: "/order/1",
+          mockOpts: {
+            overrideAccountLocation: "/acct/1",
+            overrideOrderLocation: "/order/1",
+          },
         }),
         tap(({ acct, baseUrl }) => assert.equal(acct.url, `${baseUrl}/acct/1`)),
         assign({
@@ -1250,7 +1315,7 @@ test(
       )()
     ),
     assign({
-      leafBytes: () => Buffer.from("domain-key-revocation-der"),
+      leafBytes: pipe(() => "domain-key-revocation-der", Buffer.from),
       domainKey: () => generateDomainKey(),
     }),
     assign({
@@ -1291,7 +1356,7 @@ test(
 test(
   "runs onChallengeCleanup when onChallenge throws and guards maxPollAttempts <= 0",
   pipe(
-    setupAccount({ pollsBeforeValid: 3 }),
+    setupAccount({ mockOpts: { pollsBeforeValid: 3 } }),
     assign({ cleaned: () => [], runtime: () => ({ postCount: 0 }) }),
     tap(({ client, accountKey, acct, cleaned }) =>
       assert.rejects(
@@ -1302,25 +1367,27 @@ test(
             domains: ["hookfail.example"],
             onChallenge: () =>
               Promise.reject(new Error("DNS provider API failed")),
-            onChallengeCleanup: pipe(get("domain"), (d) => cleaned.push(d)),
+            onChallengeCleanup: pipe(get("domain"), pushTo(cleaned)),
           }),
         /DNS provider API failed/
       )
     ),
     tap(({ cleaned }) => assert.deepEqual(cleaned, ["hookfail.example"])),
     assign({
-      zeroPollClient: ({ directoryUrl, runtime }) =>
-        createAcmeClient({
+      zeroPollClient: pipe(
+        ({ directoryUrl, runtime }) => ({
           directoryUrl,
-          fetch: (url, init) =>
+          fetch: (...args) =>
             switchCase(
               gt(() => (runtime.postCount += 1), 12),
               () => Promise.reject(new Error("infinite poll recursion")),
-              () => globalThis.fetch(url, init)
+              () => globalThis.fetch(...args)
             )(),
           pollIntervalMs: 1,
           maxPollAttempts: 0,
         }),
+        createAcmeClient
+      ),
     }),
     ({ zeroPollClient, accountKey, acct }) =>
       assert.rejects(
@@ -1348,8 +1415,13 @@ test("cancels oversized response stream and rejects JSON array directory/error r
               Promise.resolve(
                 new Response(
                   new ReadableStream({
-                    pull: (controller) =>
-                      controller.enqueue(new Uint8Array(128).fill(65)),
+                    pull: pipe(
+                      all({
+                        controller: identity,
+                        chunk: () => new Uint8Array(128).fill(65),
+                      }),
+                      ({ controller, chunk }) => controller.enqueue(chunk)
+                    ),
                     cancel: () => (state.streamCancelled = true),
                   }),
                   {
@@ -1384,11 +1456,13 @@ test("cancels oversized response stream and rejects JSON array directory/error r
       pipe(
         context,
         setupAccount({
-          errorResponseOn: {
-            "/new-order": {
-              status: 400,
-              contentType: "application/json",
-              body: JSON.stringify(["array-err"]),
+          mockOpts: {
+            errorResponseOn: {
+              "/new-order": {
+                status: 400,
+                contentType: "application/json",
+                body: JSON.stringify(["array-err"]),
+              },
             },
           },
         }),
@@ -1429,7 +1503,7 @@ test("fails fast on terminal authorizations before onChallenge and validates dow
     () =>
       pipe(
         context,
-        setupAccount({ initialAuthzStatus: "invalid" }),
+        setupAccount({ mockOpts: { initialAuthzStatus: "invalid" } }),
         assign({ runtime: () => ({ called: false }) }),
         tap(({ client, accountKey, acct, runtime }) =>
           assert.rejects(
@@ -1448,7 +1522,7 @@ test("fails fast on terminal authorizations before onChallenge and validates dow
     () =>
       pipe(
         context,
-        setupAccount({ omitCertificateUrl: true }),
+        setupAccount({ mockOpts: { omitCertificateUrl: true } }),
         ({ client, accountKey, acct }) =>
           assert.rejects(
             () =>
@@ -1465,8 +1539,10 @@ test("fails fast on terminal authorizations before onChallenge and validates dow
       pipe(
         context,
         setupAccount({
-          overrideCertificateBody: "<html>not a cert</html>",
-          overrideCertificateContentType: "TEXT/HTML",
+          mockOpts: {
+            overrideCertificateBody: "<html>not a cert</html>",
+            overrideCertificateContentType: "TEXT/HTML",
+          },
         }),
         ({ client, accountKey, acct }) =>
           assert.rejects(
@@ -1489,23 +1565,23 @@ test("badNonce retry uses freshest Replay-Nonce instead of burning stale pooled 
       ctx: ({ runtime }) =>
         pipe(
           context,
-          setupAccount(
-            {
+          setupAccount({
+            mockOpts: {
               injectBadNonceOn: ["/order/1"],
               invalidatePriorNoncesOnBadNonce: true,
             },
-            {
-              fetch: (url, init) =>
+            clientOpts: {
+              fetch: (...args) =>
                 pipe(
-                  url,
+                  args,
                   tap.if(
-                    pipe(String, callProp("endsWith", "/order/1")),
+                    pipe(first, String, callProp("endsWith", "/order/1")),
                     () => (runtime.orderPollAttempts += 1)
                   ),
-                  (target) => globalThis.fetch(target, init)
+                  ([url, init]) => globalThis.fetch(url, init)
                 ),
-            }
-          )
+            },
+          })
         ),
     }),
     assign({
@@ -1544,25 +1620,26 @@ test("badNonce retry uses freshest Replay-Nonce instead of burning stale pooled 
 test("covers createAccount/createOrder optional fields, pre-valid orders, missing challenge type, cleanup errors, invalid orders, and Retry-After fallbacks", (context) =>
   pipe(
     generateAccountKey,
-    (accountKey) => ({ accountKey }),
+    objOf("accountKey"),
     tap(({ accountKey }) =>
       pipe(
         context,
-        (ctx) =>
-          startMockAcme(ctx, {
+        pipe(
+          all({
+            context: identity,
             initialAuthzStatus: "valid",
             immediateValidOrder: true,
           }),
+          startMockAcme
+        ),
         assign({
-          dirObj: pipe(
-            get("directoryUrl"),
-            (u) => globalThis.fetch(u),
-            callProp("json")
-          ),
+          dirObj: pipe(get("directoryUrl"), fetchUrl, callProp("json")),
         }),
         assign({
-          directClient: ({ dirObj }) =>
-            createAcmeClient({ directory: dirObj, pollIntervalMs: 1 }),
+          directClient: pipe(
+            all({ directory: get("dirObj"), pollIntervalMs: 1 }),
+            createAcmeClient
+          ),
         }),
         assign({
           acct: ({ directClient }) =>
@@ -1609,9 +1686,11 @@ test("covers createAccount/createOrder optional fields, pre-valid orders, missin
       pipe(
         context,
         setupAccount({
-          pollsBeforeValid: 2,
-          retryAfterHeader: "",
-          omitFinalizeOnOrderPoll: true,
+          mockOpts: {
+            pollsBeforeValid: 2,
+            retryAfterHeader: "",
+            omitFinalizeOnOrderPoll: true,
+          },
         }),
         tap(({ client, accountKey, acct }) =>
           assert.rejects(
@@ -1657,9 +1736,11 @@ test("covers createAccount/createOrder optional fields, pre-valid orders, missin
       pipe(
         context,
         setupAccount({
-          pollsBeforeValid: 2,
-          retryAfterHeader: "not-a-valid-date-or-number",
-          failOrderOnPoll: true,
+          mockOpts: {
+            pollsBeforeValid: 2,
+            retryAfterHeader: "not-a-valid-date-or-number",
+            failOrderOnPoll: true,
+          },
         }),
         ({ client, accountKey, acct }) =>
           assert.rejects(
@@ -1677,7 +1758,9 @@ test("covers createAccount/createOrder optional fields, pre-valid orders, missin
     tap(() =>
       pipe(
         context,
-        setupAccount({ failOrderOnPoll: true, failOrderWithoutDetail: true }),
+        setupAccount({
+          mockOpts: { failOrderOnPoll: true, failOrderWithoutDetail: true },
+        }),
         ({ client, accountKey, acct }) =>
           assert.rejects(
             () =>
@@ -1694,7 +1777,7 @@ test("covers createAccount/createOrder optional fields, pre-valid orders, missin
     () =>
       pipe(
         context,
-        setupClient({ overrideAccountLocation: "http://[::1" }),
+        setupClient({ mockOpts: { overrideAccountLocation: "http://[::1" } }),
         ({ client, accountKey }) =>
           assert.rejects(
             () => client.createAccount({ accountKey }),

@@ -21,27 +21,28 @@ import {
 import { LETS_ENCRYPT_STAGING, manageCertificate } from "../index.js";
 
 const joinIn = (name) => (dir) => join(dir, name);
+const waitFor = (event) => (emitter) => once(emitter, event);
 
 const parseList = pipe(
-  unless(Boolean, () => ""),
+  unless(Boolean, ""),
   callProp("split", ","),
   map(callProp("trim")),
   filter(Boolean)
 );
 
-const handleRequest = (_req, res) =>
-  pipe(
-    res,
-    tap(callProp("writeHead", 200, { "Content-Type": "text/plain" })),
-    tap(callProp("end", "Hello over ACME-managed TLS!\n"))
-  );
-
 const createAppHttpsServer = ({ key, cert, httpsPort }) =>
   pipe(
     { key, cert },
-    (options) => createHttpsServer(options, handleRequest),
+    (options) =>
+      createHttpsServer(options, (_req, res) =>
+        pipe(
+          res,
+          tap(callProp("writeHead", 200, { "Content-Type": "text/plain" })),
+          tap(callProp("end", "Hello over ACME-managed TLS!\n"))
+        )
+      ),
     tap(callProp("listen", httpsPort)),
-    tap((server) => once(server, "listening"))
+    tap(waitFor("listening"))
   );
 
 export const startTlsServer = ({
@@ -67,8 +68,10 @@ export const startTlsServer = ({
       pipe(
         { managed },
         assign({
-          httpsServer: ({ managed: { key, cert } }) =>
-            createAppHttpsServer({ key, cert, httpsPort }),
+          httpsServer: pipe(
+            ({ managed: { key, cert } }) => ({ key, cert, httpsPort }),
+            createAppHttpsServer
+          ),
         }),
         tap(({ httpsServer, managed: { startRenewal } }) =>
           pipe(
@@ -102,7 +105,7 @@ pipe(
             get("ACME_STATE_DIR"),
             get("STATE_DIRECTORY"),
             pipe(get("STATE_DIRECTORY"), joinIn("acme")),
-            () => ""
+            ""
           ),
           directoryUrl: get("ACME_DIRECTORY_URL", LETS_ENCRYPT_STAGING),
           httpPort: pipe(get("HTTP_PORT", 80), Number),

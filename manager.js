@@ -11,6 +11,7 @@ import {
   isEmpty,
   map,
   not,
+  objOf,
   pipe,
   prepend,
   switchCase,
@@ -36,6 +37,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 const reject = (error) => Promise.reject(error);
 const joinIn = (name) => (dir) => join(dir, name);
+const waitFor = (event) => (emitter) => once(emitter, event);
+const getChallenge = (challenges) => (token) => challenges.get(token);
 
 const toContactUri = unless(callProp("includes", ":"), prepend("mailto:"));
 
@@ -54,37 +57,41 @@ const closeHttpServer = switchCase(
         tap(callProp("close", resolveClose))
       )
     ),
-  () => undefined
+  undefined
 );
 
-const handleChallengeRequest = (challenges) => (req, res) =>
-  pipe(
-    req,
-    get("url"),
-    switchCase(
-      callProp("startsWith", CHALLENGE_PREFIX),
-      pipe(
-        callProp("slice", CHALLENGE_PREFIX.length),
-        (token) => challenges.get(token),
-        switchCase(
-          Boolean,
-          pipe(
-            tap(() => res.writeHead(200, { "Content-Type": "text/plain" })),
-            end(res)
-          ),
-          () =>
+const createChallengeServer = (challenges) =>
+  createHttpServer((req, res) =>
+    pipe(
+      req,
+      get("url"),
+      switchCase(
+        callProp("startsWith", CHALLENGE_PREFIX),
+        pipe(
+          callProp("slice", CHALLENGE_PREFIX.length),
+          getChallenge(challenges),
+          switchCase(
+            Boolean,
             pipe(
-              res,
-              tap(callProp("writeHead", 404, { "Content-Type": "text/plain" })),
-              tap(callProp("end", "Not found"))
-            )
+              tap(() => res.writeHead(200, { "Content-Type": "text/plain" })),
+              end(res)
+            ),
+            () =>
+              pipe(
+                res,
+                tap(
+                  callProp("writeHead", 404, { "Content-Type": "text/plain" })
+                ),
+                tap(callProp("end", "Not found"))
+              )
+          )
+        ),
+        pipe(
+          prepend(`https://${req.headers.host}`),
+          objOf("Location"),
+          writeHead(res, 301),
+          callProp("end")
         )
-      ),
-      pipe(
-        prepend(`https://${req.headers.host}`),
-        (location) => ({ Location: location }),
-        writeHead(res, 301),
-        callProp("end")
       )
     )
   );
@@ -92,10 +99,9 @@ const handleChallengeRequest = (challenges) => (req, res) =>
 // Starts an HTTP server answering /.well-known/acme-challenge/<token> and redirecting other traffic to HTTPS
 export const startChallengeHttpServer = ({ port = 80 } = {}) =>
   pipe(
-    handleChallengeRequest,
-    createHttpServer,
+    createChallengeServer,
     tap(callProp("listen", port)),
-    tap((server) => once(server, "listening"))
+    tap(waitFor("listening"))
   );
 
 const checkAndRenewFor =
@@ -105,10 +111,10 @@ const checkAndRenewFor =
       { certPath, renew },
       switchCase(
         pipe(get("certPath"), readCert, isCertFresh(renewBeforeDays)),
-        () => false,
+        false,
         pipe(
           loadOrRenewCertificate({ renewBeforeDays }),
-          tap((nextCert) => onRenew({ key, cert: nextCert })),
+          tap(pipe(all({ key, cert: identity }), onRenew)),
           () => true
         )
       )
@@ -131,8 +137,10 @@ const buildManagedHandle = ({
       state: () => ({ timer: undefined }),
     }),
     assign({
-      checkAndRenew: ({ key }) =>
-        checkAndRenewFor({ certPath, renew, key, renewBeforeDays }),
+      checkAndRenew: pipe(
+        ({ key }) => ({ certPath, renew, key, renewBeforeDays }),
+        checkAndRenewFor
+      ),
     }),
     all({
       key: get("key"),
@@ -216,13 +224,13 @@ export const manageCertificate = ({
     assign({
       httpServer: switchCase(
         () => Boolean(onChallenge),
-        () => null,
+        null,
         pipe(get("challenges"), startChallengeHttpServer({ port: httpPort }))
       ),
     }),
     assign({
-      client: () =>
-        createAcmeClient({
+      client: pipe(
+        () => ({
           directoryUrl,
           fetch,
           pollIntervalMs,
@@ -232,6 +240,8 @@ export const manageCertificate = ({
           maxResponseBytes,
           allowInsecureHttp,
         }),
+        createAcmeClient
+      ),
     }),
     assign({
       account: ({ accountPath, client, accountKey, contact: contactUris }) =>
@@ -268,8 +278,8 @@ export const manageCertificate = ({
     assign({
       certificate: loadOrRenewCertificate({ renewBeforeDays }),
     }),
-    ({ certPath, domainKey, certificate, httpServer, renew }) =>
-      buildManagedHandle({
+    pipe(
+      ({ certPath, domainKey, certificate, httpServer, renew }) => ({
         certPath,
         domainKey,
         certificate,
@@ -278,5 +288,7 @@ export const manageCertificate = ({
         renewBeforeDays,
         checkIntervalMs,
         onError,
-      })
+      }),
+      buildManagedHandle
+    )
   );
