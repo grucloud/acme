@@ -10,7 +10,6 @@ import {
   eq,
   filter,
   get,
-  identity,
   map,
   pipe,
   switchCase,
@@ -92,30 +91,28 @@ export const startTlsServer = ({
 pipe(
   process.argv,
   get(1),
-  tap.if(
-    and(Boolean, pipe(resolve, eq(identity, fileURLToPath(import.meta.url)))),
-    () =>
-      pipe(
-        process.env,
-        all({
-          domains: pipe(get("ACME_DOMAINS", ""), parseList),
-          contact: pipe(get("ACME_CONTACT", ""), parseList),
-          stateDir: switchCase(
-            get("ACME_STATE_DIR"),
-            get("ACME_STATE_DIR"),
-            get("STATE_DIRECTORY"),
-            pipe(get("STATE_DIRECTORY"), joinIn("acme")),
-            ""
-          ),
-          directoryUrl: get("ACME_DIRECTORY_URL", LETS_ENCRYPT_STAGING),
-          httpPort: pipe(get("HTTP_PORT", 80), Number),
-          httpsPort: pipe(get("HTTPS_PORT", 443), Number),
-          renewBeforeDays: pipe(get("ACME_RENEW_BEFORE_DAYS", 30), Number),
-        }),
-        tryCatch(
-          startTlsServer,
-          pipe(get("message"), tap(console.error), () => (process.exitCode = 1))
-        )
+  tap.if(and(Boolean, pipe(resolve, eq(fileURLToPath(import.meta.url)))), () =>
+    pipe(
+      process.env,
+      all({
+        domains: pipe(get("ACME_DOMAINS", ""), parseList),
+        contact: pipe(get("ACME_CONTACT", ""), parseList),
+        stateDir: switchCase(
+          get("ACME_STATE_DIR"),
+          get("ACME_STATE_DIR"),
+          get("STATE_DIRECTORY"),
+          pipe(get("STATE_DIRECTORY"), joinIn("acme")),
+          ""
+        ),
+        directoryUrl: get("ACME_DIRECTORY_URL", LETS_ENCRYPT_STAGING),
+        httpPort: pipe(get("HTTP_PORT", 80), Number),
+        httpsPort: pipe(get("HTTPS_PORT", 443), Number),
+        renewBeforeDays: pipe(get("ACME_RENEW_BEFORE_DAYS", 30), Number),
+      }),
+      tryCatch(
+        startTlsServer,
+        pipe(get("message"), tap(console.error), () => (process.exitCode = 1))
       )
+    )
   )
 );

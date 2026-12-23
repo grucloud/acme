@@ -13,9 +13,7 @@ import {
   gt,
   identity,
   isString,
-  lt,
   map,
-  objOf,
   pipe,
   prepend,
   size,
@@ -76,7 +74,7 @@ const encodeTlv = ({ tag, content }) =>
     content,
     size,
     switchCase(
-      lt(identity, 0x80),
+      gt(0x80),
       pipe((len) => [Buffer.from([tag, len]), content], Buffer.concat),
       pipe(
         callProp("toString", 16),
@@ -99,20 +97,18 @@ const checkProblemPost = ({ url, body, expectedStatus, expectedType }) =>
   pipe(
     body,
     rawPost(url),
-    tap((res) =>
-      switchCase(
+    tap(
+      when(
         () => expectedStatus,
-        () => assert.equal(res.status, expectedStatus),
-        () => res
-      )()
+        (res) => assert.equal(res.status, expectedStatus)
+      )
     ),
     callProp("json"),
-    tap((problem) =>
-      switchCase(
+    tap(
+      when(
         () => expectedType,
-        () => assert.equal(problem.type, expectedType),
-        () => problem
-      )()
+        (problem) => assert.equal(problem.type, expectedType)
+      )
     )
   );
 
@@ -191,14 +187,17 @@ test("createAcmeServer validates JWS envelopes, headers, keys, nonces, and signa
     ),
     tap(({ fresh, key }) =>
       pipe(
-        () => ({
-          url: fresh.newAccount,
-          body: signJws({
-            payload: { termsOfServiceAgreed: true },
-            url: fresh.newAccount,
-            nonce: "nonexistent-nonce",
-            accountKey: key,
-          }),
+        all({
+          url: () => fresh.newAccount,
+          body: pipe(
+            () => ({
+              payload: { termsOfServiceAgreed: true },
+              url: fresh.newAccount,
+              nonce: "nonexistent-nonce",
+              accountKey: key,
+            }),
+            signJws
+          ),
           expectedStatus: 400,
           expectedType: "urn:ietf:params:acme:error:badNonce",
         }),
@@ -207,14 +206,17 @@ test("createAcmeServer validates JWS envelopes, headers, keys, nonces, and signa
     ),
     tap(({ acmeServer, fresh, key }) =>
       pipe(
-        () => ({
-          url: fresh.newAccount,
-          body: signJws({
-            payload: { termsOfServiceAgreed: true },
-            url: `${acmeServer.url}/other`,
-            nonce: fresh.nonce,
-            accountKey: key,
-          }),
+        all({
+          url: () => fresh.newAccount,
+          body: pipe(
+            () => ({
+              payload: { termsOfServiceAgreed: true },
+              url: `${acmeServer.url}/other`,
+              nonce: fresh.nonce,
+              accountKey: key,
+            }),
+            signJws
+          ),
           expectedStatus: 400,
           expectedType: "urn:ietf:params:acme:error:unauthorized",
         }),
@@ -309,16 +311,18 @@ test("createAcmeServer validates JWS envelopes, headers, keys, nonces, and signa
         getFreshNonce,
         ({ newAccount, nonce }) =>
           pipe(
-            () => ({
-              prot: toBase64Url(
-                JSON.stringify({
+            all({
+              prot: pipe(
+                all({
                   alg: "RS256",
                   nonce,
                   url: newAccount,
-                  jwk: publicJwkOf(rsaKey),
-                })
+                  jwk: () => publicJwkOf(rsaKey),
+                }),
+                JSON.stringify,
+                toBase64Url
               ),
-              badPayload: toBase64Url("{invalid-json"),
+              badPayload: pipe(() => "{invalid-json", toBase64Url),
             }),
             ({ prot, badPayload }) => ({
               url: newAccount,
@@ -554,10 +558,9 @@ test("createAcmeServer handles account, order, HTTP-01 failure, CSR, POST-as-GET
     tap(({ key }) =>
       pipe(
         () => new Map(),
-        objOf("challenges"),
-        assign({
+        all({
+          challenges: identity,
           realChallengeServer: pipe(
-            get("challenges"),
             startChallengeHttpServer({ port: 0 }),
             tap(pipe(closeHttpServer, registerAfter(context)))
           ),
@@ -673,10 +676,9 @@ test("createAcmeServer handles account, order, HTTP-01 failure, CSR, POST-as-GET
     ({ key, key2, longDomain }) =>
       pipe(
         () => new Map(),
-        objOf("challengesReady"),
-        assign({
+        all({
+          challengesReady: identity,
           readyChallengeServer: pipe(
-            get("challengesReady"),
             startHttpResponder({ port: 0 }),
             tap(pipe(closeHttpServer, registerAfter(context)))
           ),
@@ -871,10 +873,9 @@ test("createAcmeServer handles account, order, HTTP-01 failure, CSR, POST-as-GET
 test("createAcmeServer enforces account ownership across orders, authzs, challenges, finalize, certs, and revoke", (context) =>
   pipe(
     () => new Map(),
-    objOf("challenges"),
-    assign({
+    all({
+      challenges: identity,
       httpServer: pipe(
-        get("challenges"),
         startChallengeHttpServer({ port: 0 }),
         tap(pipe(closeHttpServer, registerAfter(context)))
       ),
@@ -1116,15 +1117,17 @@ test("createAcmeServer validates JWK/alg compatibility, private JWK fields, orde
     tap(({ acme, key }) =>
       pipe(acme, get("directoryUrl"), getFreshNonce, ({ newAccount, nonce }) =>
         pipe(
-          () => ({
-            header: {
+          all({
+            header: () => ({
               alg: "ES384",
               nonce,
               url: newAccount,
               jwk: key.privateKey.export({ format: "jwk" }),
-            },
-            payload: toBase64Url(
-              JSON.stringify({ termsOfServiceAgreed: true })
+            }),
+            payload: pipe(
+              () => ({ termsOfServiceAgreed: true }),
+              JSON.stringify,
+              toBase64Url
             ),
           }),
           ({ header, payload }) => ({
@@ -1168,17 +1171,21 @@ test("createAcmeServer validates JWK/alg compatibility, private JWK fields, orde
             getFreshNonce,
             ({ newAccount, nonce }) =>
               pipe(
-                () => ({
-                  protected: toBase64Url(
-                    JSON.stringify({
+                all({
+                  protected: pipe(
+                    () => ({
                       alg: "ES384",
                       nonce,
                       url: newAccount,
                       jwk,
-                    })
+                    }),
+                    JSON.stringify,
+                    toBase64Url
                   ),
-                  payload: toBase64Url(
-                    JSON.stringify({ termsOfServiceAgreed: true })
+                  payload: pipe(
+                    () => ({ termsOfServiceAgreed: true }),
+                    JSON.stringify,
+                    toBase64Url
                   ),
                 }),
                 assign({

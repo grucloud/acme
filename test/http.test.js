@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { all, callProp, get, identity, pipe, tap } from "riocuru";
+import { all, callProp, get, identity, pipe, tap, applyTo } from "riocuru";
 import { generateAccountKey } from "../crypto.js";
 import {
   createTransport,
@@ -31,8 +31,7 @@ const makeStreamResponseFetch = (streamOpts) =>
 
 const makeCountingFetch = pipe(
   callProp("values"),
-  (iterator) => () =>
-    pipe(iterator, callProp("next"), get("value"), (build) => build())
+  (iterator) => () => pipe(iterator, callProp("next"), get("value"), applyTo())
 );
 
 test("originOf handles non-http protocols and malformed URLs", () =>
@@ -50,7 +49,8 @@ test("originOf handles non-http protocols and malformed URLs", () =>
 test("validateUrl rejects malformed URLs", () =>
   assert.rejects(() => pipe("not-a-url", validateUrl()), /Invalid ACME URL/));
 
-test("fetchDirectory handles non-ok HTTP status, non-stream text responses, and invalid JSON", () =>
+test(
+  "fetchDirectory handles non-ok HTTP status, non-stream text responses, and invalid JSON",
   pipe(
     () =>
       assert.rejects(
@@ -95,9 +95,11 @@ test("fetchDirectory handles non-ok HTTP status, non-stream text responses, and 
           }),
         /not a valid JSON object/
       )
-  )());
+  )
+);
 
-test("readStreamLimit handles cancel rejection and stream read errors", () =>
+test(
+  "readStreamLimit handles cancel rejection and stream read errors",
   pipe(
     () =>
       assert.rejects(
@@ -129,7 +131,8 @@ test("readStreamLimit handles cancel rejection and stream read errors", () =>
           }),
         /stream read boom/
       )
-  )());
+  )
+);
 
 test("createTransport covers getNonce, missing origin, nonce fetch failure, malformed POST nonce, and empty error body", () =>
   pipe(
@@ -158,51 +161,57 @@ test("createTransport covers getNonce, missing origin, nonce fetch failure, malf
     ),
     tap(({ directory, accountKey }) =>
       pipe(
-        () => ({
+        all({
           directory,
-          fetch: makeCountingFetch([
-            () =>
-              Promise.resolve(
-                new Response(null, {
-                  status: 200,
-                  headers: { "Replay-Nonce": "good-nonce-1" },
-                })
-              ),
-            () =>
-              Promise.resolve(
-                new Response(JSON.stringify({ status: "valid" }), {
-                  status: 201,
-                  headers: {
-                    "Content-Type": "application/json",
-                    "Replay-Nonce": "bad nonce!",
-                  },
-                })
-              ),
-          ]),
+          fetch: pipe(
+            () => [
+              () =>
+                Promise.resolve(
+                  new Response(null, {
+                    status: 200,
+                    headers: { "Replay-Nonce": "good-nonce-1" },
+                  })
+                ),
+              () =>
+                Promise.resolve(
+                  new Response(JSON.stringify({ status: "valid" }), {
+                    status: 201,
+                    headers: {
+                      "Content-Type": "application/json",
+                      "Replay-Nonce": "bad nonce!",
+                    },
+                  })
+                ),
+            ],
+            makeCountingFetch
+          ),
         }),
         createTransport,
         tap(pipe(callProp("getNonce"), assertEqual("good-nonce-1"))),
-        () => ({
+        all({
           directory,
-          fetch: makeCountingFetch([
-            () =>
-              Promise.resolve(
-                new Response(null, {
-                  status: 200,
-                  headers: { "Replay-Nonce": "good-nonce-1" },
-                })
-              ),
-            () =>
-              Promise.resolve(
-                new Response(JSON.stringify({ status: "valid" }), {
-                  status: 201,
-                  headers: {
-                    "Content-Type": "application/json",
-                    "Replay-Nonce": "bad nonce!",
-                  },
-                })
-              ),
-          ]),
+          fetch: pipe(
+            () => [
+              () =>
+                Promise.resolve(
+                  new Response(null, {
+                    status: 200,
+                    headers: { "Replay-Nonce": "good-nonce-1" },
+                  })
+                ),
+              () =>
+                Promise.resolve(
+                  new Response(JSON.stringify({ status: "valid" }), {
+                    status: 201,
+                    headers: {
+                      "Content-Type": "application/json",
+                      "Replay-Nonce": "bad nonce!",
+                    },
+                  })
+                ),
+            ],
+            makeCountingFetch
+          ),
         }),
         createTransport,
         (tBadPost) =>
@@ -220,24 +229,27 @@ test("createTransport covers getNonce, missing origin, nonce fetch failure, malf
     ),
     tap(({ directory, accountKey }) =>
       pipe(
-        () => ({
+        all({
           directory,
-          fetch: makeCountingFetch([
-            () =>
-              Promise.resolve(
-                new Response(null, {
-                  status: 200,
-                  headers: { "Replay-Nonce": "good-nonce-2" },
-                })
-              ),
-            () =>
-              Promise.resolve(
-                new Response("", {
-                  status: 500,
-                  headers: { "Replay-Nonce": "good-nonce-3" },
-                })
-              ),
-          ]),
+          fetch: pipe(
+            () => [
+              () =>
+                Promise.resolve(
+                  new Response(null, {
+                    status: 200,
+                    headers: { "Replay-Nonce": "good-nonce-2" },
+                  })
+                ),
+              () =>
+                Promise.resolve(
+                  new Response("", {
+                    status: 500,
+                    headers: { "Replay-Nonce": "good-nonce-3" },
+                  })
+                ),
+            ],
+            makeCountingFetch
+          ),
         }),
         createTransport,
         (tEmptyErr) =>

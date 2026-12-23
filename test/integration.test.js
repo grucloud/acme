@@ -13,7 +13,6 @@ import {
   first,
   get,
   identity,
-  objOf,
   pipe,
   tap,
 } from "riocuru";
@@ -46,9 +45,9 @@ const verifyTlsHandshake = ({ port, servername, ca }) =>
             socket: identity,
             listener: (socket) =>
               pipe(
-                () => ({
-                  authorized: socket.authorized,
-                  peerCert: socket.getPeerCertificate(),
+                all({
+                  authorized: () => socket.authorized,
+                  peerCert: () => socket.getPeerCertificate(),
                 }),
                 tap(() => socket.end()),
                 resolveHandshake
@@ -78,10 +77,9 @@ const challengeHandlersFor = (challenges) => ({
 test("integration: issues, serves TLS, verifies X.509 chain, and revokes (kid & jwk) without Docker", (context) =>
   pipe(
     () => new Map(),
-    objOf("challenges"),
-    assign({
+    all({
+      challenges: identity,
       challengeServer: pipe(
-        get("challenges"),
         startChallengeHttpServer({ port: 0 }),
         tap(pipe(closeHttpServer, registerAfter(context)))
       ),
@@ -179,9 +177,9 @@ test("integration: issues, serves TLS, verifies X.509 chain, and revokes (kid & 
     assign({
       httpsServer: ({ domainKey, issued }) =>
         pipe(
-          () => ({
-            key: exportPrivatePem(domainKey.privateKey),
-            cert: issued.certificate,
+          all({
+            key: () => exportPrivatePem(domainKey.privateKey),
+            cert: () => issued.certificate,
           }),
           startAppHttpsServer,
           tap(pipe(closeHttpServer, registerAfter(context)))
@@ -236,12 +234,11 @@ test("integration: issues, serves TLS, verifies X.509 chain, and revokes (kid & 
 test("integration: manageCertificate issues, persists, and renews against createAcmeServer", (context) =>
   pipe(
     () => new Map(),
-    objOf("challenges"),
-    assign({
+    all({
+      challenges: identity,
       stateDir: () => pipe("acme-int-mgr-", makeTempDir(context)),
       shortStateDir: () => pipe("acme-int-short-", makeTempDir(context)),
       challengeServer: pipe(
-        get("challenges"),
         startChallengeHttpServer({ port: 0 }),
         tap(pipe(closeHttpServer, registerAfter(context)))
       ),

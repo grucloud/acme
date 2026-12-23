@@ -10,7 +10,6 @@ import {
   eq,
   filter,
   get,
-  identity,
   isEmpty,
   map,
   pipe,
@@ -126,21 +125,19 @@ export const issueDns01Cert = ({
 pipe(
   process.argv,
   get(1),
-  tap.if(
-    and(Boolean, pipe(resolve, eq(identity, fileURLToPath(import.meta.url)))),
-    () =>
-      pipe(
-        process.env,
-        all({
-          domains: pipe(get("ACME_DOMAINS", ""), parseList),
-          contact: pipe(get("ACME_CONTACT", ""), parseList),
-          directoryUrl: get("ACME_DIRECTORY_URL", LETS_ENCRYPT_STAGING),
-          outDir: get("ACME_OUT_DIR", "./certs"),
-        }),
-        tryCatch(
-          issueDns01Cert,
-          pipe(get("message"), tap(console.error), () => (process.exitCode = 1))
-        )
+  tap.if(and(Boolean, pipe(resolve, eq(fileURLToPath(import.meta.url)))), () =>
+    pipe(
+      process.env,
+      all({
+        domains: pipe(get("ACME_DOMAINS", ""), parseList),
+        contact: pipe(get("ACME_CONTACT", ""), parseList),
+        directoryUrl: get("ACME_DIRECTORY_URL", LETS_ENCRYPT_STAGING),
+        outDir: get("ACME_OUT_DIR", "./certs"),
+      }),
+      tryCatch(
+        issueDns01Cert,
+        pipe(get("message"), tap(console.error), () => (process.exitCode = 1))
       )
+    )
   )
 );

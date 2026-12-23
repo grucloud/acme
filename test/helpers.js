@@ -46,7 +46,7 @@ export const createNextNonce =
 
 export const orderPathFromFinalize = callProp("slice", 0, -"/finalize".length);
 
-const encodeJson = switchCase(eq(identity, null), "", JSON.stringify);
+const encodeJson = switchCase(eq(null), "", JSON.stringify);
 
 export const createSendJson =
   ({ nextNonce }) =>

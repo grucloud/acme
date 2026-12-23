@@ -32,6 +32,7 @@ import {
   tap,
   unless,
   when,
+  applyTo,
 } from "riocuru";
 import {
   createAcmeClient,
@@ -93,16 +94,14 @@ const createVerifyRequestJws =
         () => ({ badNonce: true }),
         pipe(
           assign({
-            publicKey: ({ header }) =>
+            publicKey: pipe(
+              get("header"),
               switchCase(
-                () => header.kid,
-                () => state.accounts.get(header.kid).publicKey,
-                () =>
-                  pipe(
-                    () => ({ key: header.jwk, format: "jwk" }),
-                    createPublicKey
-                  )()
-              )(),
+                get("kid"),
+                ({ kid }) => state.accounts.get(kid).publicKey,
+                pipe(all({ key: get("jwk"), format: "jwk" }), createPublicKey)
+              )
+            ),
           }),
           tap(({ jws, header, publicKey }) =>
             pipe(
@@ -135,7 +134,7 @@ const createVerifyRequestJws =
             payload: pipe(
               get("jws.payload"),
               unless(
-                eq(identity, ""),
+                eq(""),
                 pipe(
                   (b64) => Buffer.from(b64, "base64url").toString("utf8"),
                   JSON.parse
@@ -150,12 +149,8 @@ const createVerifyRequestJws =
 const createPollHeaders = ({ retryAfterHeader = "0" }) =>
   pipe(
     () => retryAfterHeader,
-    when(isFunction, (value) => value()),
-    switchCase(
-      eq(identity, ""),
-      () => ({}),
-      objOf("Retry-After")
-    )
+    when(isFunction, applyTo()),
+    switchCase(eq(""), () => ({}), objOf("Retry-After"))
   );
 
 const allAuthorized = (state) =>
@@ -227,12 +222,12 @@ const createHandleAuthzPoll =
           )
         )
       ),
-      (entry) =>
-        sendJson(res)({
-          status: 200,
-          body: entry.authz,
-          headers: pollHeadersOf(),
-        })
+      all({
+        status: 200,
+        body: get("authz"),
+        headers: () => pollHeadersOf(),
+      }),
+      sendJson(res)
     );
 
 const mockCertificate = pipe(
@@ -309,16 +304,15 @@ const createHandleOrderPoll =
           identity
         )
       ),
-      (entry) =>
-        sendJson(res)({
-          status: 200,
-          body: switchCase(
-            () => omitFinalizeOnOrderPoll,
-            () => ({ ...entry.order, finalize: undefined }),
-            () => entry.order
-          )(),
-          headers: pollHeadersOf(),
-        })
+      all({
+        status: 200,
+        body: pipe(
+          get("order"),
+          when(() => omitFinalizeOnOrderPoll, assign({ finalize: undefined }))
+        ),
+        headers: () => pollHeadersOf(),
+      }),
+      sendJson(res)
     );
 
 const createHandleVerifiedPost =
@@ -358,16 +352,18 @@ const createHandleVerifiedPost =
           tap(({ accountUrl, account }) =>
             state.accounts.set(accountUrl, { account, publicKey })
           ),
-          ({ accountUrl, account }) =>
-            sendJson(res)({
-              status: 201,
-              body: account,
-              headers: switchCase(
-                () => omitLocationOn.includes("/new-account"),
-                () => ({}),
-                () => ({ Location: overrideAccountLocation ?? accountUrl })
-              )(),
-            })
+          all({
+            status: 201,
+            body: get("account"),
+            headers: switchCase(
+              () => omitLocationOn.includes("/new-account"),
+              () => ({}),
+              ({ accountUrl }) => ({
+                Location: overrideAccountLocation ?? accountUrl,
+              })
+            ),
+          }),
+          sendJson(res)
         ),
       eq(() => req.url, "/new-order"),
       () =>
@@ -466,16 +462,18 @@ const createHandleVerifiedPost =
               certUrl: `${state.baseUrl}/cert/${id}`,
             })
           ),
-          ({ orderUrl, order }) =>
-            sendJson(res)({
-              status: 201,
-              body: order,
-              headers: switchCase(
-                () => omitLocationOn.includes("/new-order"),
-                () => ({}),
-                () => ({ Location: overrideOrderLocation ?? orderUrl })
-              )(),
-            })
+          all({
+            status: 201,
+            body: get("order"),
+            headers: switchCase(
+              () => omitLocationOn.includes("/new-order"),
+              () => ({}),
+              ({ orderUrl }) => ({
+                Location: overrideOrderLocation ?? orderUrl,
+              })
+            ),
+          }),
+          sendJson(res)
         ),
       () => state.authzs.has(url),
       pipe(() => ({ res, url }), handleAuthzPoll),
@@ -490,7 +488,8 @@ const createHandleVerifiedPost =
             get("authz.challenges"),
             find(eq(get("url"), url)),
             tap((challenge) => (challenge.status = "processing")),
-            (challenge) => sendJson(res)({ status: 200, body: challenge })
+            all({ status: 200, body: identity }),
+            sendJson(res)
           )
         ),
       () => url.endsWith("/finalize"),
@@ -501,19 +500,22 @@ const createHandleVerifiedPost =
           (orderUrl) => state.orders.get(orderUrl),
           switchCase(
             not(eq(get("order.status"), "ready")),
-            () =>
-              sendJson(res)({
+            pipe(
+              () => ({
                 status: 403,
                 body: {
                   type: "urn:ietf:params:acme:error:orderNotReady",
                   detail: 'Order\'s status is not "ready"',
                 },
               }),
+              sendJson(res)
+            ),
             pipe(
-              tap(pipe(() => gt(payload.csr.length, 20)(), assert.ok)),
+              tap(() => assert.ok(payload.csr.length > 20)),
               tap((entry) => (entry.finalized = true)),
               tap((entry) => (entry.order.status = "processing")),
-              (entry) => sendJson(res)({ status: 200, body: entry.order })
+              all({ status: 200, body: get("order") }),
+              sendJson(res)
             )
           )
         ),
@@ -533,16 +535,19 @@ const createHandleVerifiedPost =
       eq(() => req.url, "/revoke-cert"),
       pipe(
         tap(() => state.revocations.push(payload)),
-        () => sendJson(res)({ status: 200, body: null })
+        () => ({ status: 200, body: null }),
+        sendJson(res)
       ),
-      () =>
-        sendJson(res)({
+      pipe(
+        () => ({
           status: 404,
           body: {
             type: "urn:ietf:params:acme:error:malformed",
             detail: `Unknown endpoint ${req.url}`,
           },
-        })
+        }),
+        sendJson(res)
+      )
     )();
 
 const createHandlePost =
@@ -569,23 +574,21 @@ const createHandlePost =
               req,
               get("url"),
               (u) => state.badNonceRemaining.indexOf(u),
-              unless(eq(identity, -1), (idx) =>
-                state.badNonceRemaining.splice(idx, 1)
-              )
+              unless(eq(-1), (idx) => state.badNonceRemaining.splice(idx, 1))
             )
           ),
           tap.if(
             () => invalidatePriorNoncesOnBadNonce,
             () => state.activeNonces.clear()
           ),
-          () =>
-            sendJson(res)({
-              status: 400,
-              body: {
-                type: "urn:ietf:params:acme:error:badNonce",
-                detail: "JWS has an invalid anti-replay nonce",
-              },
-            })
+          () => ({
+            status: 400,
+            body: {
+              type: "urn:ietf:params:acme:error:badNonce",
+              detail: "JWS has an invalid anti-replay nonce",
+            },
+          }),
+          sendJson(res)
         ),
         ({ payload, publicKey }) =>
           pipe(
@@ -620,12 +623,14 @@ const listenMock = ({
                 () =>
                   unless(
                     () => res.writableEnded,
-                    () =>
-                      sendJson(res)({
+                    pipe(
+                      () => ({
                         status: 200,
                         body: { status: "valid" },
                         headers: { Location: `${state.baseUrl}/acct/stalled` },
-                      })
+                      }),
+                      sendJson(res)
+                    )
                   )(),
                 200
               ).unref(),
@@ -1212,25 +1217,24 @@ test("rejects directory without valid newNonce origin and URLs with embedded cre
 
 test("enforces maxResponseBytes limit and rejects malformed Replay-Nonce headers", (context) =>
   pipe(
-    () =>
-      pipe(
-        () => ({
-          context,
-          errorResponseOn: {
-            "/directory": {
-              status: 200,
-              contentType: "application/json",
-              body: JSON.stringify({ pad: "x".repeat(512) }),
-            },
+    pipe(
+      () => ({
+        context,
+        errorResponseOn: {
+          "/directory": {
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({ pad: "x".repeat(512) }),
           },
-        }),
-        startMockAcme,
-        ({ directoryUrl }) =>
-          assert.rejects(
-            () => createAcmeClient({ directoryUrl, maxResponseBytes: 64 }),
-            /exceeds|too large|size/i
-          )
-      )(),
+        },
+      }),
+      startMockAcme,
+      ({ directoryUrl }) =>
+        assert.rejects(
+          () => createAcmeClient({ directoryUrl, maxResponseBytes: 64 }),
+          /exceeds|too large|size/i
+        )
+    ),
     () =>
       pipe(
         context,
@@ -1303,6 +1307,7 @@ test(
     setupAccount(),
     tap(({ client, accountKey, acct }) =>
       pipe(
+        // eslint-disable-next-line riocuru/prefer-all -- all would await badCall, checked below as a promise
         () => ({
           badCall: client.revokeCertificate({
             accountKey,

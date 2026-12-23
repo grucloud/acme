@@ -22,6 +22,7 @@ import {
   tryCatch,
   unless,
   when,
+  lt,
 } from "riocuru";
 import { isBase64UrlToken, isPlainObject, signJws } from "./crypto.js";
 
@@ -117,7 +118,7 @@ const readChunks = ({ reader, maxBytes, chunks = [], total = 0 }) =>
         Buffer.from,
         (buf) => ({ buf, nextTotal: total + buf.length }),
         switchCase(
-          pipe(get("nextTotal"), gt(identity, maxBytes)),
+          pipe(get("nextTotal"), lt(maxBytes)),
           () =>
             pipe(reader, cancelReader, () =>
               reject(
@@ -156,7 +157,7 @@ const readBodyText = (maxBytes = DEFAULT_MAX_RESPONSE_BYTES) =>
     pipe(
       callProp("text"),
       when(
-        pipe((txt) => Buffer.byteLength(txt, "utf8"), gt(identity, maxBytes)),
+        pipe((txt) => Buffer.byteLength(txt, "utf8"), lt(maxBytes)),
         () =>
           reject(
             new Error(
@@ -401,8 +402,8 @@ const runSignedPost =
             get("ok"),
             pick(["status", "headers", "body"]),
             and(eq(get("body.type"), BAD_NONCE_TYPE), gt(retries, 0)),
-            () =>
-              runSignedPost(cfg)({
+            pipe(
+              () => ({
                 url: validUrl,
                 payload,
                 accountKey,
@@ -411,6 +412,8 @@ const runSignedPost =
                 accept,
                 retries: retries - 1,
               }),
+              runSignedPost(cfg)
+            ),
             pipe(acmeErrorOf, reject)
           )
         )

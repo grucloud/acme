@@ -13,7 +13,6 @@ import {
   callProp,
   eq,
   get,
-  gt,
   identity,
   isFunction,
   lte,
@@ -22,13 +21,14 @@ import {
   or,
   pipe,
   prepend,
-  size,
   some,
   switchCase,
   tap,
   tryCatch,
   unless,
   when,
+  isEmpty,
+  objOf,
 } from "riocuru";
 import { manageCertificate, startChallengeHttpServer } from "../index.js";
 import { end } from "../http.js";
@@ -77,17 +77,13 @@ const waitForErrors = ({ errors, remaining = 40 }) =>
     errors,
     unless(
       or(
-        pipe(size, gt(identity, 0)),
+        not(isEmpty),
         lte(() => remaining, 0)
       ),
-      () =>
-        pipe(
-          () => new Promise((r) => setTimeout(r, 10)),
-          pipe(
-            () => ({ errors, remaining: remaining - 1 }),
-            waitForErrors
-          )
-        )()
+      pipe(
+        () => new Promise((r) => setTimeout(r, 10)),
+        pipe(() => ({ errors, remaining: remaining - 1 }), waitForErrors)
+      )
     )
   );
 
@@ -154,7 +150,7 @@ const createVerifySignedPost = ({ state }) =>
       payload: pipe(
         get("jws.payload"),
         unless(
-          eq(identity, ""),
+          eq(""),
           pipe(
             (b64) => Buffer.from(b64, "base64url").toString("utf8"),
             JSON.parse
@@ -192,23 +188,23 @@ const createHandlePost =
                 contact: payload.contact,
               })
             ),
-            (accountUrl) =>
-              sendJson(res)({
-                status: 201,
-                body: { status: "valid", contact: payload.contact },
-                headers: { Location: accountUrl },
-              })
+            all({
+              status: 201,
+              body: () => ({ status: "valid", contact: payload.contact }),
+              headers: objOf("Location"),
+            }),
+            sendJson(res)
           ),
         eq(() => req.url, "/new-order"),
         switchCase(
           () => state.failNextOrder,
           pipe(
             tap(() => (state.failNextOrder = false)),
-            () =>
-              sendJson(res)({
-                status: 500,
-                body: { detail: "Simulated renewal outage" },
-              })
+            () => ({
+              status: 500,
+              body: { detail: "Simulated renewal outage" },
+            }),
+            sendJson(res)
           ),
           ({ payload }) =>
             pipe(
@@ -266,12 +262,12 @@ const createHandlePost =
                   certUrl: `${state.baseUrl}/cert/${id}`,
                 })
               ),
-              ({ orderUrl, order }) =>
-                sendJson(res)({
-                  status: 201,
-                  body: order,
-                  headers: { Location: orderUrl },
-                })
+              all({
+                status: 201,
+                body: get("order"),
+                headers: ({ orderUrl }) => ({ Location: orderUrl }),
+              }),
+              sendJson(res)
             )
         ),
         () => state.authzs.has(url),
@@ -313,12 +309,12 @@ const createHandlePost =
                 identity
               )
             ),
-            (entry) =>
-              sendJson(res)({
-                status: 200,
-                body: entry.authz,
-                headers: { "Retry-After": "0" },
-              })
+            all({
+              status: 200,
+              body: get("authz"),
+              headers: { "Retry-After": "0" },
+            }),
+            sendJson(res)
           ),
         () => state.challenges.has(url),
         () =>
@@ -328,8 +324,8 @@ const createHandlePost =
             (authzUrl) => state.authzs.get(authzUrl),
             tap((entry) => (entry.authz.status = "processing")),
             tap((entry) => (entry.authz.challenges[0].status = "processing")),
-            (entry) =>
-              sendJson(res)({ status: 200, body: entry.authz.challenges[0] })
+            all({ status: 200, body: get("authz.challenges.0") }),
+            sendJson(res)
           ),
         () => url.endsWith("/finalize"),
         () =>
@@ -348,15 +344,18 @@ const createHandlePost =
                 })
               )
             ),
-            (entry) => sendJson(res)({ status: 200, body: entry.order })
+            all({ status: 200, body: get("order") }),
+            sendJson(res)
           ),
         () => state.orders.has(url),
-        () =>
-          sendJson(res)({
+        pipe(
+          () => ({
             status: 200,
             body: state.orders.get(url).order,
             headers: { "Retry-After": "0" },
           }),
+          sendJson(res)
+        ),
         () => state.certificates.has(url),
         pipe(
           () => ({
@@ -367,7 +366,10 @@ const createHandlePost =
           }),
           sendCertificate
         ),
-        () => sendJson(res)({ status: 404, body: { detail: "Not found" } })
+        pipe(
+          () => ({ status: 404, body: { detail: "Not found" } }),
+          sendJson(res)
+        )
       )
     );
 
@@ -502,10 +504,13 @@ test("manageCertificate validates domains, contact, and stateDir", (context) =>
 
 test("manageCertificate issues, serves HTTP-01 challenges, reuses, renews, and schedules renewal", (context) =>
   pipe(
-    () => ({
+    all({
       runtime: { challengePort: 0 },
-      stalePem: makeSelfSignedCertPem({ days: 5, cn: "managed.example" }),
-      customHookEvents: [],
+      stalePem: pipe(
+        () => ({ days: 5, cn: "managed.example" }),
+        makeSelfSignedCertPem
+      ),
+      customHookEvents: () => [],
     }),
     assign({
       stateDir: () => pipe("acme-mgr-life-", makeTempDir(context)),

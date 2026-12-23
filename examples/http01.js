@@ -10,7 +10,6 @@ import {
   eq,
   filter,
   get,
-  identity,
   isEmpty,
   map,
   pipe,
@@ -138,22 +137,20 @@ export const issueWebrootCert = ({
 pipe(
   process.argv,
   get(1),
-  tap.if(
-    and(Boolean, pipe(resolve, eq(identity, fileURLToPath(import.meta.url)))),
-    () =>
-      pipe(
-        process.env,
-        all({
-          domains: pipe(get("ACME_DOMAINS", ""), parseList),
-          contact: pipe(get("ACME_CONTACT", ""), parseList),
-          directoryUrl: get("ACME_DIRECTORY_URL", LETS_ENCRYPT_STAGING),
-          webroot: get("ACME_WEBROOT", "./webroot"),
-          outDir: get("ACME_OUT_DIR", "./certs"),
-        }),
-        tryCatch(
-          issueWebrootCert,
-          pipe(get("message"), tap(console.error), () => (process.exitCode = 1))
-        )
+  tap.if(and(Boolean, pipe(resolve, eq(fileURLToPath(import.meta.url)))), () =>
+    pipe(
+      process.env,
+      all({
+        domains: pipe(get("ACME_DOMAINS", ""), parseList),
+        contact: pipe(get("ACME_CONTACT", ""), parseList),
+        directoryUrl: get("ACME_DIRECTORY_URL", LETS_ENCRYPT_STAGING),
+        webroot: get("ACME_WEBROOT", "./webroot"),
+        outDir: get("ACME_OUT_DIR", "./certs"),
+      }),
+      tryCatch(
+        issueWebrootCert,
+        pipe(get("message"), tap(console.error), () => (process.exitCode = 1))
       )
+    )
   )
 );

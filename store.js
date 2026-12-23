@@ -6,7 +6,6 @@ import {
   append,
   callProp,
   get,
-  gt,
   identity,
   isEmpty,
   isString,
@@ -16,6 +15,7 @@ import {
   switchCase,
   tap,
   tryCatch,
+  lt,
 } from "riocuru";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -94,7 +94,7 @@ export const isCertFresh = (renewBeforeDays = 30) =>
       get("validTo"),
       Date.parse,
       (validUntil) => validUntil - Date.now(),
-      gt(identity, renewBeforeDays * DAY_MS)
+      lt(renewBeforeDays * DAY_MS)
     ),
     () => false
   );

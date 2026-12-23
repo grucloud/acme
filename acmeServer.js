@@ -26,7 +26,6 @@ import {
   lte,
   map,
   not,
-  objOf,
   or,
   pick,
   pipe,
@@ -137,8 +136,8 @@ const readTlvLength = ({ buf, offset }) =>
         (lenByte) => lenByte & 0x7f,
         switchCase(
           and(
-            gte(identity, 1),
-            lte(identity, 4),
+            lte(1),
+            gte(4),
             lte((numBytes) => offset + 2 + numBytes, buf.length)
           ),
           (numBytes) => ({
@@ -207,8 +206,7 @@ const extractSpkiFromCsr = pipe(
   pipe(get("content"), readTlv(0)),
   assertTag(0x30),
   get("content"),
-  objOf("info"),
-  assign({ version: pipe(get("info"), readTlv(0)) }),
+  all({ info: identity, version: readTlv(0) }),
   assign({ subject: ({ info, version }) => pipe(info, readTlv(version.next)) }),
   assign({ spki: ({ info, subject }) => pipe(info, readTlv(subject.next)) }),
   get("spki"),
@@ -311,7 +309,7 @@ const leafSubjectForDomains = pipe(
   switchCase(
     and(
       isString,
-      pipe((d) => Buffer.byteLength(d, "utf8"), lte(identity, MAX_CN_BYTES))
+      pipe((d) => Buffer.byteLength(d, "utf8"), gte(MAX_CN_BYTES))
     ),
     nameForCn,
     pipe(() => [], der.derSequence)
@@ -730,12 +728,15 @@ const handleNewOrder = (state) =>
             pipe(
               payload,
               get("identifiers"),
-              map((identifier) =>
-                createAuthzForIdentifier(state)({
-                  orderUrl,
-                  accountUrl: account.url,
-                  identifier,
-                })
+              map(
+                pipe(
+                  all({
+                    orderUrl,
+                    accountUrl: () => account.url,
+                    identifier: identity,
+                  }),
+                  createAuthzForIdentifier(state)
+                )
               )
             ),
         }),
@@ -799,7 +800,7 @@ const validateHttp01 =
                 callProp("text"),
                 callProp("trim"),
                 switchCase(
-                  eq(identity, expected),
+                  eq(expected),
                   () => ({ ok: true }),
                   (actual) => ({
                     ok: false,
@@ -891,10 +892,16 @@ const updateOrderAfterChallenge = (state) =>
             ),
             switchCase(
               Boolean,
-              () => setOrderStatus(state)({ orderPath, status: "ready" }),
+              pipe(
+                () => ({ orderPath, status: "ready" }),
+                setOrderStatus(state)
+              ),
               unless(
                 () => result.ok,
-                () => setOrderStatus(state)({ orderPath, status: "invalid" })
+                pipe(
+                  () => ({ orderPath, status: "invalid" }),
+                  setOrderStatus(state)
+                )
               )
             )
           )
@@ -920,21 +927,26 @@ const handleChallenge = (state) =>
           ),
         }),
         assign({
-          result: ({ account, challengeEntry, authzEntry }) =>
-            validateHttp01(state)({
-              challenge: challengeEntry.challenge,
-              identifier: authzEntry.authz.identifier,
-              account,
+          result: pipe(
+            all({
+              challenge: get("challengeEntry.challenge"),
+              identifier: get("authzEntry.authz.identifier"),
+              account: get("account"),
             }),
+            validateHttp01(state)
+          ),
         }),
         assign({
           challengeEntry: ({ pathname, challengeEntry, authzEntry, result }) =>
-            updateOrderAfterChallenge(state)({
-              challengePath: pathname,
-              challengeEntry,
-              authzEntry,
-              result,
-            }),
+            pipe(
+              {
+                challengePath: pathname,
+                challengeEntry,
+                authzEntry,
+                result,
+              },
+              updateOrderAfterChallenge(state)
+            ),
         })
       )
     ),
@@ -1117,11 +1129,11 @@ const handlePost =
     pipe(
       req,
       text,
-      (rawBody) =>
-        parseAndVerifyJws(state)({
-          rawBody,
-          requestUrl: `${state.baseUrl}${pathname}`,
-        }),
+      all({
+        rawBody: identity,
+        requestUrl: () => `${state.baseUrl}${pathname}`,
+      }),
+      parseAndVerifyJws(state),
       assign({ pathname: () => pathname }),
       dispatchPost(state),
       (result) => pipe(res, sendResult({ state, result }))

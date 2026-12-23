@@ -7,7 +7,6 @@ import {
   eq,
   find,
   get,
-  gte,
   identity,
   isEmpty,
   isIn,
@@ -58,7 +57,7 @@ const isTerminalAuthzStatus = isIn([
 ]);
 const VALID_REVOCATION_REASONS = [0, 1, 2, 3, 4, 5, 6, 8, 9, 10];
 const isValidRevocationReason = or(
-  eq(identity, undefined),
+  eq(undefined),
   isIn(VALID_REVOCATION_REASONS)
 );
 const isPemCertificate = and(
@@ -122,7 +121,7 @@ const retryDelayMs = ({ defaultMs, maxMs }) =>
     switchCase(
       isEmpty,
       () => defaultMs,
-      pipe(Number, and(Number.isFinite, gte(identity, 0))),
+      pipe(Number, and(Number.isFinite, lte(0))),
       (raw) => Number(raw) * 1000,
       pipe(parseDate, Number.isFinite),
       (raw) => Date.parse(raw) - Date.now(),
@@ -150,13 +149,7 @@ const resolveLocation = ({ baseUrl, allowedOrigin, allowInsecureHttp }) =>
 
 const pollResourceWith =
   ({ signedPost, pollIntervalMs, maxRetryDelayMs }) =>
-  ({
-    request,
-    isDone = eq(identity, "valid"),
-    isTerminal,
-    onTerminal,
-    attemptsLeft,
-  }) =>
+  ({ request, isDone = eq("valid"), isTerminal, onTerminal, attemptsLeft }) =>
     pipe(
       request,
       signedPost,
@@ -171,14 +164,14 @@ const pollResourceWith =
           get("headers"),
           retryDelayMs({ defaultMs: pollIntervalMs, maxMs: maxRetryDelayMs }),
           delay,
-          () =>
-            pollResourceWith({ signedPost, pollIntervalMs, maxRetryDelayMs })({
-              request,
-              isDone,
-              isTerminal,
-              onTerminal,
-              attemptsLeft: attemptsLeft - 1,
-            })
+          () => ({
+            request,
+            isDone,
+            isTerminal,
+            onTerminal,
+            attemptsLeft: attemptsLeft - 1,
+          }),
+          pollResourceWith({ signedPost, pollIntervalMs, maxRetryDelayMs })
         )
       )
     );
@@ -355,7 +348,7 @@ const buildClient =
                 payload: pipe(
                   pick(["certificate"]),
                   when(
-                    () => pipe(reason, not(eq(identity, undefined))),
+                    () => pipe(reason, not(eq(undefined))),
                     assign({ reason: () => reason })
                   )
                 ),
@@ -392,7 +385,7 @@ const buildClient =
             pollResource({
               request: { url: orderUrl, payload: "", accountKey, accountUrl },
               isDone: isIn(["ready", "valid"]),
-              isTerminal: eq(identity, "invalid"),
+              isTerminal: eq("invalid"),
               onTerminal: orderFailureOf(orderUrl),
               attemptsLeft: maxPollAttempts,
             }),
@@ -401,7 +394,7 @@ const buildClient =
           ({ accountKey, accountUrl, orderUrl }) =>
             pollResource({
               request: { url: orderUrl, payload: "", accountKey, accountUrl },
-              isTerminal: eq(identity, "invalid"),
+              isTerminal: eq("invalid"),
               onTerminal: orderFailureOf(orderUrl),
               attemptsLeft: maxPollAttempts,
             }),

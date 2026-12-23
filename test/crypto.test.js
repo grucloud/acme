@@ -250,9 +250,9 @@ test("createCsr rejects when no domains are supplied", () =>
 
 test("pemToLeafDerBase64Url extracts the first certificate DER from a PEM chain", () =>
   pipe(
-    () => ({
-      leaf: Buffer.from("leaf-cert-bytes"),
-      chain: Buffer.from("intermediate-cert-bytes"),
+    all({
+      leaf: pipe(() => "leaf-cert-bytes", Buffer.from),
+      chain: pipe(() => "intermediate-cert-bytes", Buffer.from),
     }),
     ({ leaf, chain }) => ({
       leaf,
@@ -332,9 +332,9 @@ test("signJws supports ES384 (P-384) and ES512 (P-521) and rejects unsupported k
 
 test("generateDomainKey, signJws, and createCsr reject phased-out P-256 and RSA < 3072 keys", () =>
   pipe(
-    () => ({
-      p256Key: generateKeyPairSync("ec", { namedCurve: "P-256" }),
-      rsa2048Key: generateKeyPairSync("rsa", { modulusLength: 2048 }),
+    all({
+      p256Key: () => generateKeyPairSync("ec", { namedCurve: "P-256" }),
+      rsa2048Key: () => generateKeyPairSync("rsa", { modulusLength: 2048 }),
     }),
     tap(() =>
       assert.throws(

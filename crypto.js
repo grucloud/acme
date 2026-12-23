@@ -24,11 +24,9 @@ import {
   isObject,
   isString,
   last,
-  lt,
   lte,
   map,
   not,
-  objOf,
   or,
   pick,
   pipe,
@@ -38,6 +36,7 @@ import {
   tap,
   uniq,
   when,
+  gt,
 } from "riocuru";
 
 const TOKEN_RE = /^[A-Za-z0-9_-]+$/;
@@ -81,7 +80,7 @@ export const generateDomainKey = ({
         assertCond({
           predicate: pipe(
             get("modulusLength"),
-            and(Number.isInteger, gte(identity, MIN_RSA_MODULUS_BITS))
+            and(Number.isInteger, lte(MIN_RSA_MODULUS_BITS))
           ),
           message: `RSA modulusLength must be an integer >= ${MIN_RSA_MODULUS_BITS}.`,
         }),
@@ -161,7 +160,7 @@ const encodeLongLength = (state) =>
   );
 
 const derLength = switchCase(
-  lt(identity, 0x80),
+  gt(0x80),
   pipe((length) => [length], Buffer.from),
   pipe((length) => ({ remaining: length, bytes: [] }), encodeLongLength)
 );
@@ -254,7 +253,7 @@ const keySpecName = switchCase(
     assertCond({
       predicate: pipe(
         get("asymmetricKeyDetails.modulusLength"),
-        gte(identity, MIN_RSA_MODULUS_BITS)
+        lte(MIN_RSA_MODULUS_BITS)
       ),
       message: `RSA key modulusLength must be >= ${MIN_RSA_MODULUS_BITS}.`,
     }),
@@ -288,7 +287,7 @@ const validateJwsUrl = assertCond({
   message: "Invalid JWS url.",
 });
 const validateJwsPayload = assertCond({
-  predicate: or(eq(identity, ""), isPlainObject),
+  predicate: or(eq(""), isPlainObject),
   message: "Invalid JWS payload; expected plain object or empty string.",
 });
 
@@ -300,8 +299,7 @@ export const signJws = ({ payload, url, nonce, accountKey, accountUrl }) =>
     tap(() => validateJwsUrl(url)),
     tap(() => validateJwsPayload(payload)),
     privateKeyOf,
-    objOf("key"),
-    assign({ spec: pipe(get("key"), keySpecOf) }),
+    all({ key: identity, spec: keySpecOf }),
     assign({ alg: get("spec.jwsAlg") }),
     assign({
       protectedHeader: switchCase(
@@ -320,11 +318,7 @@ export const signJws = ({ payload, url, nonce, accountKey, accountUrl }) =>
       payloadB64: () =>
         pipe(
           payload,
-          switchCase(
-            eq(identity, ""),
-            "",
-            pipe(JSON.stringify, toBase64Url)
-          )
+          switchCase(eq(""), "", pipe(JSON.stringify, toBase64Url))
         ),
     }),
     assign({
@@ -523,7 +517,7 @@ const isCanonicalBase64 = (base64) =>
     base64,
     (b) => Buffer.from(b, "base64"),
     callProp("toString", "base64"),
-    eq(identity, base64)
+    eq(base64)
   );
 
 // Extracts the leaf certificate from a PEM chain and encodes its DER as base64url
