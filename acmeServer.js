@@ -1148,6 +1148,8 @@ const closeServer = (server) => () =>
     )
   );
 
+const waitFor = (event) => (server) => once(server, event);
+
 // Starts a local in-process RFC 8555 (ACME v2) test server supporting HTTP-01 without Docker
 export const createAcmeServer = ({
   port = 0,
@@ -1182,7 +1184,7 @@ export const createAcmeServer = ({
       server: pipe(() => ({}), createHttpServer),
     }),
     tap(({ server }) => server.listen(port, host)),
-    tap(({ server }) => once(server, "listening")),
+    tap(pipe(get("server"), waitFor("listening"))),
     assign({
       baseUrl: pipe(
         get("server"),
