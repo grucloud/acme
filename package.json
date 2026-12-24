@@ -53,7 +53,7 @@
     "test:coverage": "node --test --experimental-test-coverage --test-coverage-lines=100 --test-coverage-branches=100 --test-coverage-functions=100 --test-coverage-include='*.js' --test-coverage-exclude='test/**' --test-coverage-exclude='examples/**' test/*.test.js"
   },
   "dependencies": {
-    "riocuru": "0.10.1"
+    "riocuru": "0.10.2"
   },
   "devDependencies": {
     "eslint": "^10.17.0",
