@@ -186,15 +186,15 @@ importers:
   .:
     dependencies:
       riocuru:
-        specifier: 0.11.0
-        version: 0.11.0
+        specifier: 0.12.1
+        version: 0.12.1
     devDependencies:
       eslint:
         specifier: ^10.17.0
         version: 10.17.0
       eslint-plugin-riocuru:
-        specifier: 0.59.0
-        version: 0.59.0(eslint@10.17.0)
+        specifier: 0.60.0
+        version: 0.60.0(eslint@10.17.0)
 
 packages:
 
@@ -316,8 +316,8 @@ packages:
     resolution: {integrity: sha512-TtpcNJ3XAzx3Gq8sWRzJaVajRs0uVxA2YAkdb1jm2YkPz4G6egUFAyA3n5vtEIZefPk5Wa4UXbKuS5fKkJWdgA==}
     engines: {node: '>=10'}
 
-  eslint-plugin-riocuru@0.59.0:
-    resolution: {integrity: sha512-qyeY5uuZyR/gtx4hXOP/u90bn5GLywRgiea60bcz3UoxtSZD87FcS4LdJUkdXmtszRhoYbqpFVkY3L8cWepPwg==}
+  eslint-plugin-riocuru@0.60.0:
+    resolution: {integrity: sha512-Ea926oJ/8qN5QXA76pqzl7LQIrZgOpaTxm7q2Zad1/eO5w2k1AQLle40K8hbfOeggmOmvGmrwtMNndtzz0iQew==}
     engines: {node: '>=26'}
     peerDependencies:
       eslint: '>=8.0.0'
@@ -478,8 +478,8 @@ packages:
     resolution: {integrity: sha512-Q10mnF622yUh2oQO7WYZAqPz9yQSUuMolY0HiC2wWE9nJngPLw2w8mQDo3Ko76hiW9zffgtqk15+bUVT85NjZQ==}
     engines: {node: '>=22'}
 
-  riocuru@0.11.0:
-    resolution: {integrity: sha512-tHNPBD1eciowMqLcQEigqmkBVYl569tttLVpllUr4ejuuEm8BpO50y+wFHpwmclFOwv8M7QJWkHE5Dd8ioAU/A==}
+  riocuru@0.12.1:
+    resolution: {integrity: sha512-OEzC9szkfd9J3mY3mtui6XlwvQZ5rc1cd33M73SjR8cZ+fDQ2li0DW2K+wj1ChyfgS35buTruZ30A7gFXohO+g==}
     engines: {node: '>=22'}
 
   shebang-command@2.0.0:
@@ -625,7 +625,7 @@ snapshots:
 
   escape-string-regexp@4.0.0: {}
 
-  eslint-plugin-riocuru@0.59.0(eslint@10.17.0):
+  eslint-plugin-riocuru@0.60.0(eslint@10.17.0):
     dependencies:
       eslint: 10.17.0
       riocuru: 0.10.0
@@ -792,7 +792,7 @@ snapshots:
 
   riocuru@0.10.0: {}
 
-  riocuru@0.11.0: {}
+  riocuru@0.12.1: {}
 
   shebang-command@2.0.0:
     dependencies:
