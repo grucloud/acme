@@ -18,6 +18,7 @@ import {
   tap,
   tryCatch,
   unless,
+  reject,
 } from "riocuru";
 import { createAcmeClient, LETS_ENCRYPT_STAGING } from "./client.js";
 import { end, writeHead } from "./http.js";
@@ -35,7 +36,6 @@ import {
 const CHALLENGE_PREFIX = "/.well-known/acme-challenge/";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-const reject = (error) => Promise.reject(error);
 const joinIn = (name) => (dir) => join(dir, name);
 const waitFor = (event) => (emitter) => once(emitter, event);
 const getChallenge = (challenges) => (token) => challenges.get(token);

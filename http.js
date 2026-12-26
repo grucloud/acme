@@ -24,6 +24,7 @@ import {
   unless,
   when,
   lt,
+  reject,
 } from "riocuru";
 import { isBase64UrlToken, signJws } from "./crypto.js";
 
@@ -36,7 +37,6 @@ export const writeHead = (res, status) => (headers) =>
   res.writeHead(status, headers);
 export const end = (res) => (body) => res.end(body);
 
-const reject = (error) => Promise.reject(error);
 
 const isHttpProtocol = isIn(["http:", "https:"]);
 const isLoopbackHost = isIn(["127.0.0.1", "localhost", "::1", "[::1]"]);

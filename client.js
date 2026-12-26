@@ -25,6 +25,7 @@ import {
   tryCatch,
   unless,
   when,
+  reject,
 } from "riocuru";
 import {
   createCsr,
@@ -66,7 +67,6 @@ const isPemCertificate = and(
   callProp("includes", "-----END CERTIFICATE-----")
 );
 
-const reject = (error) => Promise.reject(error);
 
 const enrichChallenge = (accountKey) =>
   switchCase(

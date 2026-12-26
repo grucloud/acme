@@ -39,6 +39,7 @@ import {
   tryCatch,
   unless,
   when,
+  reject,
 } from "riocuru";
 import {
   der,
@@ -111,7 +112,6 @@ const CA_COMMON_NAME = "Acme Test CA";
 
 const mapGet = (map) => (key) => map.get(key);
 
-const reject = (error) => Promise.reject(error);
 
 const acmeError = ({ status, code, detail }) =>
   Object.assign(new Error(detail), {

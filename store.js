@@ -16,11 +16,11 @@ import {
   tap,
   tryCatch,
   lt,
+  reject,
 } from "riocuru";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-const reject = (error) => Promise.reject(error);
 const readUtf8 = (filePath) => readFile(filePath, "utf8");
 const renameTo = (dest) => (src) => rename(src, dest);
 
