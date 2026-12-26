@@ -470,7 +470,9 @@ test("pemToLeafDerBase64Url rejects corrupt non-base64 content inside PEM marker
     /Invalid PEM/
   ));
 
-test("signJws rejects empty or malformed nonce, empty url, and undefined payload", () =>
+const datePayload = new Date(0);
+
+test("signJws rejects invalid nonces, empty URLs and non-record payloads", () =>
   pipe(generateAccountKey, (accountKey) =>
     pipe(
       [
@@ -493,6 +495,15 @@ test("signJws rejects empty or malformed nonce, empty url, and undefined payload
           /nonce/i,
         ],
         [{ payload: {}, url: "", nonce: "nonce-1", accountKey }, /url/i],
+        [
+          {
+            payload: datePayload,
+            url: "https://acme.example/acct",
+            nonce: "nonce-1",
+            accountKey,
+          },
+          /payload/i,
+        ],
         [
           {
             payload: undefined,

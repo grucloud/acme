@@ -21,7 +21,7 @@ import {
   identity,
   isEmpty,
   isIn,
-  isObject,
+  isPlainObject,
   isString,
   last,
   lte,
@@ -44,8 +44,6 @@ const DNS_LABEL_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;
 const ALL_DIGITS_RE = /^\d+$/;
 const SUPPORTED_EC_CURVES = ["P-384", "P-521"];
 const MIN_RSA_MODULUS_BITS = 3072;
-
-export const isPlainObject = and(isObject, not(Array.isArray));
 
 const assertCond = ({ predicate, message }) =>
   tap(switchCase(predicate, identity, () => assert(false, new Error(message))));

@@ -10,6 +10,7 @@ import {
   identity,
   isEmpty,
   isIn,
+  isPlainObject,
   isString,
   not,
   objOf,
@@ -24,7 +25,7 @@ import {
   when,
   lt,
 } from "riocuru";
-import { isBase64UrlToken, isPlainObject, signJws } from "./crypto.js";
+import { isBase64UrlToken, signJws } from "./crypto.js";
 
 const BAD_NONCE_TYPE = "urn:ietf:params:acme:error:badNonce";
 const DEFAULT_TIMEOUT_MS = 30000;

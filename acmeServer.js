@@ -22,6 +22,7 @@ import {
   identity,
   isEmpty,
   isIn,
+  isPlainObject,
   isString,
   lte,
   map,
@@ -42,7 +43,6 @@ import {
 import {
   der,
   generateAccountKey,
-  isPlainObject,
   pemToLeafDerBase64Url,
 } from "./crypto.js";
 
