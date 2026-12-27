@@ -683,14 +683,17 @@ export const createAcmeClient = ({
       )
     ),
     ({ resolvedDirectory, allowedOrigin }) =>
-      buildClient({
-        fetch,
-        pollIntervalMs,
-        maxPollAttempts,
-        timeoutMs,
-        maxRetryDelayMs,
-        maxResponseBytes,
-        allowedOrigin,
-        allowInsecureHttp,
-      })(resolvedDirectory)
+      pipe(
+        resolvedDirectory,
+        buildClient({
+          fetch,
+          pollIntervalMs,
+          maxPollAttempts,
+          timeoutMs,
+          maxRetryDelayMs,
+          maxResponseBytes,
+          allowedOrigin,
+          allowInsecureHttp,
+        })
+      )
   );
