@@ -33,6 +33,8 @@ import {
   unless,
   when,
   applyTo,
+  endsWith,
+  join,
 } from "riocuru";
 import {
   createAcmeClient,
@@ -233,7 +235,7 @@ const createHandleAuthzPoll =
 const mockCertificate = pipe(
   get("order.identifiers"),
   pluck("value"),
-  callProp("join", ","),
+  join(","),
   prepend("cert-for-"),
   Buffer.from,
   callProp("toString", "base64"),
@@ -1580,7 +1582,7 @@ test("badNonce retry uses freshest Replay-Nonce instead of burning stale pooled 
                 pipe(
                   args,
                   tap.if(
-                    pipe(first, String, callProp("endsWith", "/order/1")),
+                    pipe(first, String, endsWith("/order/1")),
                     () => (runtime.orderPollAttempts += 1)
                   ),
                   ([url, init]) => globalThis.fetch(url, init)

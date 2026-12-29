@@ -37,6 +37,12 @@ import {
   uniq,
   when,
   gt,
+  join,
+  slice,
+  split,
+  startsWith,
+  toLowerCase,
+  trim,
 } from "riocuru";
 
 const TOKEN_RE = /^[A-Za-z0-9_-]+$/;
@@ -54,7 +60,7 @@ export const toBase64Url = (input) => Buffer.from(input).toString("base64url");
 const sha256 = (input) => createHash("sha256").update(input).digest();
 const sha256Base64Url = pipe(sha256, toBase64Url);
 
-const privateKeyOf = (key) => key?.privateKey ?? key;
+const privateKeyOf = get("privateKey", identity);
 
 // generateKeyPair returning a promise of { publicKey, privateKey }: generating a key, an RSA one above
 // all, takes long enough to hold the event loop
@@ -355,7 +361,7 @@ const wrapBase64 = (state) =>
     state,
     switchCase(
       eq(pipe(get("text"), size), 0),
-      pipe(get("lines"), callProp("join", "\n")),
+      pipe(get("lines"), join("\n")),
       pipe(
         ({ text, lines }) => ({
           text: text.slice(64),
@@ -411,25 +417,25 @@ const spkiOf = pipe(
   callProp("export", { type: "spki", format: "der" })
 );
 
-const stripWildcard = when(callProp("startsWith", "*."), callProp("slice", 2));
+const stripWildcard = when(startsWith("*."), slice(2));
 
 const toAsciiDomain = switchCase(
-  callProp("startsWith", "*."),
+  startsWith("*."),
   pipe(
-    callProp("slice", 2),
+    slice(2),
     assertCond({
       predicate: and(not(isEmpty), not(callProp("includes", "*"))),
       message: "Invalid wildcard domain.",
     }),
     domainToASCII,
     assertCond({ predicate: not(isEmpty), message: "Invalid domain name." }),
-    callProp("toLowerCase"),
+    toLowerCase,
     prepend("*.")
   ),
   pipe(
     domainToASCII,
     assertCond({ predicate: not(isEmpty), message: "Invalid domain name." }),
-    callProp("toLowerCase")
+    toLowerCase
   )
 );
 
@@ -438,7 +444,7 @@ const isValidAsciiDomain = and(
   lte(size, 253),
   pipe(
     stripWildcard,
-    callProp("split", "."),
+    split("."),
     and(
       gte(size, 2),
       every((label) => DNS_LABEL_RE.test(label)),
@@ -459,7 +465,7 @@ export const normalizeDomain = pipe(
     ),
     message: "Invalid domain name.",
   }),
-  callProp("toLowerCase"),
+  toLowerCase,
   toAsciiDomain,
   assertCond({ predicate: isValidAsciiDomain, message: "Invalid domain name." })
 );
@@ -528,17 +534,17 @@ export const pemToLeafDerBase64Url = pipe(
     ),
     message: "Invalid PEM certificate.",
   }),
-  callProp("split", "-----BEGIN CERTIFICATE-----"),
+  split("-----BEGIN CERTIFICATE-----"),
   get(1),
   assertCond({
     predicate: and(isString, callProp("includes", "-----END CERTIFICATE-----")),
     message: "Invalid PEM certificate.",
   }),
-  callProp("split", "-----END CERTIFICATE-----"),
+  split("-----END CERTIFICATE-----"),
   first,
-  callProp("split", "\n"),
-  map(callProp("trim")),
-  callProp("join", ""),
+  split("\n"),
+  map(trim),
+  join(""),
   assertCond({
     predicate: and(not(isEmpty), isCanonicalBase64),
     message: "Invalid PEM certificate.",

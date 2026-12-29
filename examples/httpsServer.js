@@ -16,6 +16,8 @@ import {
   tap,
   tryCatch,
   unless,
+  split,
+  trim,
 } from "riocuru";
 import { LETS_ENCRYPT_STAGING, manageCertificate } from "../index.js";
 
@@ -24,8 +26,8 @@ const waitFor = (event) => (emitter) => once(emitter, event);
 
 const parseList = pipe(
   unless(Boolean, ""),
-  callProp("split", ","),
-  map(callProp("trim")),
+  split(","),
+  map(trim),
   filter(Boolean)
 );
 

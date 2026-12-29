@@ -15,6 +15,7 @@ import {
   identity,
   pipe,
   tap,
+  split,
 } from "riocuru";
 import {
   createAcmeClient,
@@ -146,7 +147,7 @@ test("integration: issues, serves TLS, verifies X.509 chain, and revokes (kid & 
           assert.match(res.certificate, /^-----BEGIN CERTIFICATE-----/)
         ),
         get("certificate"),
-        callProp("split", "-----END CERTIFICATE-----"),
+        split("-----END CERTIFICATE-----"),
         first,
         append("-----END CERTIFICATE-----\n"),
         (leafPem) => new X509Certificate(leafPem),

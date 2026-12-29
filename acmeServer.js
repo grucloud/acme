@@ -40,6 +40,11 @@ import {
   unless,
   when,
   reject,
+  at,
+  endsWith,
+  join,
+  slice,
+  trim,
 } from "riocuru";
 import {
   der,
@@ -128,7 +133,7 @@ const failAcme = (status, code, detail) => () =>
 const readTlvLength = ({ buf, offset }) =>
   pipe(
     buf,
-    callProp("at", offset + 1),
+    at(offset + 1),
     switchCase(
       eq((lenByte) => lenByte & 0x80, 0),
       all({ length: identity, headerLen: 2 }),
@@ -231,7 +236,7 @@ const formatUtcTime = pipe(
     second,
   ],
   map(pad2),
-  callProp("join", ""),
+  join(""),
   (stamp) => Buffer.from(`${stamp}Z`, "ascii"),
   der.derTag(0x17)
 );
@@ -798,7 +803,7 @@ const validateHttp01 =
               eq(get("status"), 200),
               pipe(
                 callProp("text"),
-                callProp("trim"),
+                trim,
                 switchCase(
                   eq(expected),
                   () => ({ ok: true }),
@@ -956,7 +961,7 @@ const handleChallenge = (state) =>
     }))
   );
 
-const finalizeOrderPath = callProp("slice", 0, -FINALIZE_SUFFIX.length);
+const finalizeOrderPath = slice(0, -FINALIZE_SUFFIX.length);
 
 const handleFinalize = (state) =>
   pipe(
@@ -1099,7 +1104,7 @@ const dispatchPost = (state) =>
       }),
     }),
     and(
-      pipe(get("pathname"), callProp("endsWith", FINALIZE_SUFFIX)),
+      pipe(get("pathname"), endsWith(FINALIZE_SUFFIX)),
       pipe(get("pathname"), finalizeOrderPath, (p) => state.orders.has(p))
     ),
     handleFinalize(state),

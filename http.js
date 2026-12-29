@@ -17,6 +17,7 @@ import {
   or,
   pick,
   pipe,
+  set,
   size,
   switchCase,
   tap,
@@ -25,6 +26,7 @@ import {
   when,
   lt,
   reject,
+  toLowerCase,
 } from "riocuru";
 import { isBase64UrlToken, signJws } from "./crypto.js";
 
@@ -107,34 +109,37 @@ const headersOf = pipe(get("headers"), Object.fromEntries);
 
 const cancelReader = tryCatch(callProp("cancel"), () => undefined);
 
-const readChunks = ({ reader, maxBytes, chunks = [], total = 0 }) =>
+const readChunks = (state) =>
   pipe(
-    reader,
+    state,
+    get("reader"),
     callProp("read"),
     switchCase(
       get("done"),
-      () => Buffer.concat(chunks).toString("utf8"),
+      () => Buffer.concat(state.chunks ?? []).toString("utf8"),
       pipe(
         get("value"),
         Buffer.from,
-        (buf) => ({ buf, nextTotal: total + buf.length }),
+        (buf) => ({ buf, nextTotal: (state.total ?? 0) + buf.length }),
         switchCase(
-          pipe(get("nextTotal"), lt(maxBytes)),
+          pipe(get("nextTotal"), lt(state.maxBytes)),
           () =>
-            pipe(reader, cancelReader, () =>
+            pipe(state, get("reader"), cancelReader, () =>
               reject(
                 new Error(
-                  `ACME response body exceeds maximum size of ${maxBytes} bytes.`
+                  `ACME response body exceeds maximum size of ${state.maxBytes} bytes.`
                 )
               )
             ),
           pipe(
-            ({ buf, nextTotal }) => ({
-              reader,
-              maxBytes,
-              chunks: [...chunks, buf],
-              total: nextTotal,
-            }),
+            ({ buf, nextTotal }) =>
+              pipe(
+                state,
+                assign({
+                  chunks: () => [...(state.chunks ?? []), buf],
+                  total: () => nextTotal,
+                })
+              ),
             readChunks
           )
         )
@@ -177,7 +182,7 @@ const isTextType = or(
 const parseBody = switchCase(
   pipe(get("text"), isEmpty),
   null,
-  pipe(get("contentType"), callProp("toLowerCase"), isTextType),
+  pipe(get("contentType"), toLowerCase, isTextType),
   get("text"),
   pipe(
     get("text"),
@@ -332,93 +337,90 @@ const makeGetNonce = (cfg) =>
     when(isEmpty, makeFetchFreshNonce(cfg))
   );
 
-const runSignedPost =
-  (cfg) =>
-  ({
-    url,
-    payload,
-    accountKey,
-    accountUrl,
-    useJwk = false,
-    accept = "application/json",
-    retries = 3,
-  }) =>
-    pipe(
-      url,
-      requireOrigin(cfg.effectiveOrigin),
-      unless(
-        or(
-          () => useJwk,
-          () => Boolean(accountUrl)
-        ),
+const runSignedPost = (cfg) => (req) =>
+  pipe(
+    req,
+    get("url"),
+    requireOrigin(cfg.effectiveOrigin),
+    unless(
+      or(
+        () => req.useJwk ?? false,
+        () => Boolean(req.accountUrl)
+      ),
+      () =>
+        reject(
+          new Error("accountUrl is required for authenticated ACME requests.")
+        )
+    ),
+    tap(
+      when(
+        () => Boolean(req.accountUrl),
         () =>
-          reject(
-            new Error("accountUrl is required for authenticated ACME requests.")
-          )
-      ),
-      tap(
-        when(
-          () => Boolean(accountUrl),
-          () =>
-            pipe(
-              accountUrl,
-              validateUrl({
-                allowedOrigin: cfg.effectiveOrigin,
-                allowInsecureHttp: cfg.allowInsecureHttp,
-              })
-            )
-        )
-      ),
-      validateUrl({
-        allowedOrigin: cfg.effectiveOrigin,
-        allowInsecureHttp: cfg.allowInsecureHttp,
-      }),
-      (validUrl) =>
-        pipe(
-          cfg,
-          get("state"),
-          cfg.getNonce,
           pipe(
-            (nonce) => ({ payload, url: validUrl, nonce, accountKey, accountUrl }),
-            signJws
-          ),
-          (jws) =>
-            cfg.fetch(validUrl, {
-              method: "POST",
-              headers: {
-                "Content-Type": "application/jose+json",
-                Accept: accept,
-              },
-              body: JSON.stringify(jws),
-              redirect: "error",
-              signal: AbortSignal.timeout(cfg.timeoutMs),
-            }),
-          readResponse(cfg.maxResponseBytes),
-          tap.if(
-            eq(get("body.type"), BAD_NONCE_TYPE),
-            clearCachedNonces(cfg.state)
-          ),
-          tap(pipe(get("headers"), saveNonce(cfg.state))),
-          switchCase(
-            get("ok"),
-            pick(["status", "headers", "body"]),
-            and(eq(get("body.type"), BAD_NONCE_TYPE), gt(retries, 0)),
-            pipe(
-              () => ({
-                url: validUrl,
-                payload,
-                accountKey,
-                accountUrl,
-                useJwk,
-                accept,
-                retries: retries - 1,
-              }),
-              runSignedPost(cfg)
-            ),
-            pipe(acmeErrorOf, reject)
+            req,
+            get("accountUrl"),
+            validateUrl({
+              allowedOrigin: cfg.effectiveOrigin,
+              allowInsecureHttp: cfg.allowInsecureHttp,
+            })
           )
+      )
+    ),
+    validateUrl({
+      allowedOrigin: cfg.effectiveOrigin,
+      allowInsecureHttp: cfg.allowInsecureHttp,
+    }),
+    (validUrl) =>
+      pipe(
+        cfg,
+        get("state"),
+        cfg.getNonce,
+        pipe(
+          (nonce) => ({
+            payload: req.payload,
+            url: validUrl,
+            nonce,
+            accountKey: req.accountKey,
+            accountUrl: req.accountUrl,
+          }),
+          signJws
+        ),
+        (jws) =>
+          cfg.fetch(validUrl, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/jose+json",
+              Accept: req.accept ?? "application/json",
+            },
+            body: JSON.stringify(jws),
+            redirect: "error",
+            signal: AbortSignal.timeout(cfg.timeoutMs),
+          }),
+        readResponse(cfg.maxResponseBytes),
+        tap.if(
+          eq(get("body.type"), BAD_NONCE_TYPE),
+          clearCachedNonces(cfg.state)
+        ),
+        tap(pipe(get("headers"), saveNonce(cfg.state))),
+        switchCase(
+          get("ok"),
+          pick(["status", "headers", "body"]),
+          and(eq(get("body.type"), BAD_NONCE_TYPE), gt(req.retries ?? 3, 0)),
+          pipe(
+            () =>
+              pipe(
+                req,
+                assign({
+                  url: () => validUrl,
+                  retries: () => (req.retries ?? 3) - 1,
+                })
+              ),
+            runSignedPost(cfg)
+          ),
+          pipe(acmeErrorOf, reject)
         )
-    );
+      )
+  );
 
 // Creates a stateful ACME HTTP transport backed by closures (no classes)
 export const createTransport = ({

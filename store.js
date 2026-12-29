@@ -56,7 +56,7 @@ export const loadOrCreateKey = (generate) => (path) =>
     tryCatch(pipe(readUtf8, createPrivateKey), () =>
       pipe(
         generate,
-        (generated) => generated?.privateKey ?? generated,
+        get("privateKey", identity),
         tap(pipe(exportPrivatePem, writeAtomic({ path, mode: 0o600 })))
       )()
     )

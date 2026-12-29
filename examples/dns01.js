@@ -18,6 +18,8 @@ import {
   tryCatch,
   unless,
   when,
+  split,
+  trim,
 } from "riocuru";
 import {
   createAcmeClient,
@@ -34,8 +36,8 @@ const writeText =
 
 const parseList = pipe(
   unless(Boolean, ""),
-  callProp("split", ","),
-  map(callProp("trim")),
+  split(","),
+  map(trim),
   filter(Boolean)
 );
 

@@ -17,6 +17,7 @@ import {
   map,
   pipe,
   tap,
+  join,
 } from "riocuru";
 import {
   createCsr,
@@ -265,7 +266,7 @@ test("pemToLeafDerBase64Url extracts the first certificate DER from a PEM chain"
           chain.toString("base64"),
           "-----END CERTIFICATE-----",
         ],
-        callProp("join", "\n")
+        join("\n")
       )(),
     }),
     tap(({ leaf, pem }) =>

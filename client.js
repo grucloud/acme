@@ -26,6 +26,7 @@ import {
   unless,
   when,
   reject,
+  trim,
 } from "riocuru";
 import {
   createCsr,
@@ -117,7 +118,7 @@ const clampDelay = (maxMs) => (ms) => Math.min(Math.max(0, ms), maxMs);
 const retryDelayMs = ({ defaultMs, maxMs }) =>
   pipe(
     get("retry-after", ""),
-    callProp("trim"),
+    trim,
     switchCase(
       isEmpty,
       () => defaultMs,
@@ -149,28 +150,23 @@ const resolveLocation = ({ baseUrl, allowedOrigin, allowInsecureHttp }) =>
 
 const pollResourceWith =
   ({ signedPost, pollIntervalMs, maxRetryDelayMs }) =>
-  ({ request, isDone = eq("valid"), isTerminal, onTerminal, attemptsLeft }) =>
+  (params) =>
     pipe(
-      request,
+      params,
+      get("request"),
       signedPost,
       switchCase(
-        pipe(get("body.status"), isDone),
+        pipe(get("body.status"), params.isDone ?? eq("valid")),
         get("body"),
-        pipe(get("body.status"), isTerminal),
-        pipe(get("body"), onTerminal, reject),
-        lte(attemptsLeft, 1),
+        pipe(get("body.status"), params.isTerminal),
+        pipe(get("body"), params.onTerminal, reject),
+        lte(params.attemptsLeft, 1),
         () => reject(new Error("ACME polling timed out.")),
         pipe(
           get("headers"),
           retryDelayMs({ defaultMs: pollIntervalMs, maxMs: maxRetryDelayMs }),
           delay,
-          () => ({
-            request,
-            isDone,
-            isTerminal,
-            onTerminal,
-            attemptsLeft: attemptsLeft - 1,
-          }),
+          () => pipe(params, set("attemptsLeft", params.attemptsLeft - 1)),
           pollResourceWith({ signedPost, pollIntervalMs, maxRetryDelayMs })
         )
       )

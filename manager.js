@@ -19,6 +19,8 @@ import {
   tryCatch,
   unless,
   reject,
+  slice,
+  startsWith,
 } from "riocuru";
 import { createAcmeClient, LETS_ENCRYPT_STAGING } from "./client.js";
 import { end, writeHead } from "./http.js";
@@ -66,9 +68,9 @@ const createChallengeServer = (challenges) =>
       req,
       get("url"),
       switchCase(
-        callProp("startsWith", CHALLENGE_PREFIX),
+        startsWith(CHALLENGE_PREFIX),
         pipe(
-          callProp("slice", CHALLENGE_PREFIX.length),
+          slice(CHALLENGE_PREFIX.length),
           getChallenge(challenges),
           switchCase(
             Boolean,

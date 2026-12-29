@@ -10,6 +10,7 @@ import {
   prepend,
   switchCase,
   tap,
+  slice,
 } from "riocuru";
 import { end, writeHead } from "../http.js";
 
@@ -44,7 +45,7 @@ export const createNextNonce =
       tap((n) => state.activeNonces.add(n))
     );
 
-export const orderPathFromFinalize = callProp("slice", 0, -"/finalize".length);
+export const orderPathFromFinalize = slice(0, -"/finalize".length);
 
 const encodeJson = switchCase(eq(null), "", JSON.stringify);
 
