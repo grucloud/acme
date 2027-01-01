@@ -13,6 +13,7 @@ import {
   and,
   append,
   assign,
+  evolve,
   callProp,
   eq,
   every,
@@ -862,14 +863,11 @@ const updateOrderAfterChallenge = (state) =>
       updatedAuthzEntry: ({ authzEntry, updatedChallenge }) =>
         pipe(
           authzEntry,
-          assign({
-            authz: pipe(
-              get("authz"),
-              assign({
-                status: () => updatedChallenge.status,
-                challenges: () => [updatedChallenge],
-              })
-            ),
+          evolve({
+            authz: assign({
+              status: () => updatedChallenge.status,
+              challenges: () => [updatedChallenge],
+            }),
           })
         ),
     }),
@@ -1013,14 +1011,11 @@ const handleFinalize = (state) =>
       orderEntry: ({ orderEntry, certPath }) =>
         pipe(
           orderEntry,
-          assign({
-            order: pipe(
-              get("order"),
-              assign({
-                status: () => "valid",
-                certificate: () => `${state.baseUrl}${certPath}`,
-              })
-            ),
+          evolve({
+            order: assign({
+              status: () => "valid",
+              certificate: () => `${state.baseUrl}${certPath}`,
+            }),
           })
         ),
     }),
