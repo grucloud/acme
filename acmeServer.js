@@ -97,10 +97,9 @@ const VERIFY_SPECS = new Map([
   ],
 ]);
 const SUPPORTED_ALGS = [...VERIFY_SPECS.keys()];
-const formatHost = switchCase(
+const formatHost = when(
   callProp("includes", ":"),
-  pipe(prepend("["), append("]")),
-  identity
+  pipe(prepend("["), append("]"))
 );
 const hasPrivateJwkField = (jwk) =>
   pipe(
