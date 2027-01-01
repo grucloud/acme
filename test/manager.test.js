@@ -27,9 +27,9 @@ import {
   tryCatch,
   unless,
   when,
-  isEmpty,
   objOf,
   includes,
+  isNotEmpty,
 } from "riocuru";
 import { manageCertificate, startChallengeHttpServer } from "../index.js";
 import { end } from "../http.js";
@@ -78,7 +78,7 @@ const waitForErrors = ({ errors, remaining = 40 }) =>
     errors,
     unless(
       or(
-        not(isEmpty),
+        isNotEmpty,
         lte(() => remaining, 0)
       ),
       pipe(

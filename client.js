@@ -27,6 +27,7 @@ import {
   reject,
   trim,
   includes,
+  clamp,
 } from "riocuru";
 import {
   createCsr,
@@ -113,7 +114,7 @@ const orderFailureOf = (orderUrl) => (body) =>
     { order: body }
   );
 
-const clampDelay = (maxMs) => (ms) => Math.min(Math.max(0, ms), maxMs);
+const clampDelay = (maxMs) => clamp(0, maxMs);
 
 const retryDelayMs = ({ defaultMs, maxMs }) =>
   pipe(

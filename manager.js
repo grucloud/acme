@@ -8,9 +8,7 @@ import {
   callProp,
   get,
   identity,
-  isEmpty,
   map,
-  not,
   objOf,
   pipe,
   prepend,
@@ -22,6 +20,7 @@ import {
   slice,
   startsWith,
   includes,
+  isNotEmpty,
 } from "riocuru";
 import { createAcmeClient, LETS_ENCRYPT_STAGING } from "./client.js";
 import { end, writeHead } from "./http.js";
@@ -46,7 +45,7 @@ const getChallenge = (challenges) => (token) => challenges.get(token);
 const toContactUri = unless(includes(":"), prepend("mailto:"));
 
 const validateList = (name) =>
-  switchCase(and(Array.isArray, not(isEmpty)), identity, () =>
+  switchCase(and(Array.isArray, isNotEmpty), identity, () =>
     reject(new Error(`${name} is required.`))
   );
 

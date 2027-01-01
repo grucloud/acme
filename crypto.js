@@ -19,7 +19,6 @@ import {
   get,
   gte,
   identity,
-  isEmpty,
   isIn,
   isPlainObject,
   isString,
@@ -44,6 +43,8 @@ import {
   toLowerCase,
   trim,
   includes,
+  isNotEmpty,
+  excludes,
 } from "riocuru";
 
 const TOKEN_RE = /^[A-Za-z0-9_-]+$/;
@@ -288,7 +289,7 @@ const jwsSignBytes = (ctx) =>
   pipe(ctx, jwsSignKey, (signKey) => sign(ctx.spec.hash, ctx.data, signKey));
 
 const validateJwsUrl = assertCond({
-  predicate: and(isString, not(isEmpty)),
+  predicate: and(isString, isNotEmpty),
   message: "Invalid JWS url.",
 });
 const validateJwsPayload = assertCond({
@@ -425,23 +426,23 @@ const toAsciiDomain = switchCase(
   pipe(
     slice(2),
     assertCond({
-      predicate: and(not(isEmpty), not(includes("*"))),
+      predicate: and(isNotEmpty, excludes("*")),
       message: "Invalid wildcard domain.",
     }),
     domainToASCII,
-    assertCond({ predicate: not(isEmpty), message: "Invalid domain name." }),
+    assertCond({ predicate: isNotEmpty, message: "Invalid domain name." }),
     toLowerCase,
     prepend("*.")
   ),
   pipe(
     domainToASCII,
-    assertCond({ predicate: not(isEmpty), message: "Invalid domain name." }),
+    assertCond({ predicate: isNotEmpty, message: "Invalid domain name." }),
     toLowerCase
   )
 );
 
 const isValidAsciiDomain = and(
-  not(isEmpty),
+  isNotEmpty,
   lte(size, 253),
   pipe(
     stripWildcard,
@@ -461,7 +462,7 @@ export const normalizeDomain = pipe(
   assertCond({
     predicate: and(
       isString,
-      not(isEmpty),
+      isNotEmpty,
       not((d) => /\s|\0/.test(d))
     ),
     message: "Invalid domain name.",
@@ -473,7 +474,7 @@ export const normalizeDomain = pipe(
 
 export const normalizeDomains = pipe(
   assertCond({
-    predicate: and(Array.isArray, not(isEmpty)),
+    predicate: and(Array.isArray, isNotEmpty),
     message: "At least one domain is required to create an order or CSR.",
   }),
   map(normalizeDomain),
@@ -547,11 +548,11 @@ export const pemToLeafDerBase64Url = pipe(
   map(trim),
   join(""),
   assertCond({
-    predicate: and(not(isEmpty), isCanonicalBase64),
+    predicate: and(isNotEmpty, isCanonicalBase64),
     message: "Invalid PEM certificate.",
   }),
   (base64) => Buffer.from(base64, "base64"),
-  assertCond({ predicate: not(isEmpty), message: "Invalid PEM certificate." }),
+  assertCond({ predicate: isNotEmpty, message: "Invalid PEM certificate." }),
   toBase64Url
 );
 

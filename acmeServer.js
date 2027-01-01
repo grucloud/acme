@@ -47,6 +47,7 @@ import {
   slice,
   trim,
   includes,
+  isNotEmpty,
 } from "riocuru";
 import {
   der,
@@ -703,14 +704,14 @@ const createAuthzForIdentifier =
 const isValidIdentifier = and(
   isPlainObject,
   eq(get("type"), "dns"),
-  pipe(get("value"), and(isString, not(isEmpty)))
+  pipe(get("value"), and(isString, isNotEmpty))
 );
 
 const handleNewOrder = (state) =>
   pipe(
     requireKidAccount,
     unless(
-      pipe(get("payload.identifiers"), and(Array.isArray, not(isEmpty))),
+      pipe(get("payload.identifiers"), and(Array.isArray, isNotEmpty)),
       failAcme(400, "malformed", "Order requires non-empty identifiers array.")
     ),
     unless(

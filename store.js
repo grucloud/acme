@@ -7,9 +7,7 @@ import {
   callProp,
   get,
   identity,
-  isEmpty,
   isString,
-  not,
   pick,
   pipe,
   switchCase,
@@ -17,6 +15,7 @@ import {
   tryCatch,
   lt,
   reject,
+  isNotEmpty,
 } from "riocuru";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -43,7 +42,7 @@ export const writeAtomic =
 
 // Validates and creates the persistent ACME state directory with 0o700 permissions
 export const ensureStateDir = pipe(
-  switchCase(and(isString, not(isEmpty)), resolve, () =>
+  switchCase(and(isString, isNotEmpty), resolve, () =>
     reject(new Error("stateDir is required."))
   ),
   tap((dir) => mkdir(dir, { recursive: true, mode: 0o700 }))

@@ -28,6 +28,7 @@ import {
   reject,
   toLowerCase,
   includes,
+  isNotEmpty,
 } from "riocuru";
 import { isBase64UrlToken, signJws } from "./crypto.js";
 
@@ -194,7 +195,7 @@ const parseBody = switchCase(
 const normalizeErrorBody = switchCase(
   isPlainObject,
   identity,
-  and(isString, not(isEmpty)),
+  and(isString, isNotEmpty),
   objOf("detail"),
   () => ({})
 );
