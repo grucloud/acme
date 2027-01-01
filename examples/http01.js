@@ -3,12 +3,12 @@ import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  filterMap,
   all,
   and,
   assign,
   callProp,
   eq,
-  filter,
   get,
   isEmpty,
   map,
@@ -39,8 +39,7 @@ const writeText =
 const parseList = pipe(
   unless(Boolean, ""),
   split(","),
-  map(trim),
-  filter(Boolean)
+  filterMap(trim)
 );
 
 const toContactUri = unless(includes(":"), prepend("mailto:"));

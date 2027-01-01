@@ -3,14 +3,13 @@ import { createServer as createHttpsServer } from "node:https";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  filterMap,
   all,
   and,
   assign,
   callProp,
   eq,
-  filter,
   get,
-  map,
   pipe,
   switchCase,
   tap,
@@ -27,8 +26,7 @@ const waitFor = (event) => (emitter) => once(emitter, event);
 const parseList = pipe(
   unless(Boolean, ""),
   split(","),
-  map(trim),
-  filter(Boolean)
+  filterMap(trim)
 );
 
 const createAppHttpsServer = ({ key, cert, httpsPort }) =>
