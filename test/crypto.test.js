@@ -10,7 +10,6 @@ import { test } from "node:test";
 import {
   all,
   assign,
-  callProp,
   get,
   identity,
   keys,
@@ -18,6 +17,7 @@ import {
   pipe,
   tap,
   join,
+  includes,
 } from "riocuru";
 import {
   createCsr,
@@ -430,7 +430,7 @@ test("createCsr normalizes IDN via Punycode, omits CN > 64 chars, and rejects in
         get("pem"),
         verifyOpensslCsr,
         tap(assertDoesNotMatch(/Subject: CN/)),
-        tap(pipe(callProp("includes", `DNS:${longDomain}`), assert.ok))
+        tap(pipe(includes(`DNS:${longDomain}`), assert.ok))
       )
     ),
     ({ key }) =>

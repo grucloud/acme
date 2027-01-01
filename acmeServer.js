@@ -46,6 +46,7 @@ import {
   join,
   slice,
   trim,
+  includes,
 } from "riocuru";
 import {
   der,
@@ -98,7 +99,7 @@ const VERIFY_SPECS = new Map([
 ]);
 const SUPPORTED_ALGS = [...VERIFY_SPECS.keys()];
 const formatHost = when(
-  callProp("includes", ":"),
+  includes(":"),
   pipe(prepend("["), append("]"))
 );
 const hasPrivateJwkField = (jwk) =>

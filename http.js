@@ -27,6 +27,7 @@ import {
   lt,
   reject,
   toLowerCase,
+  includes,
 } from "riocuru";
 import { isBase64UrlToken, signJws } from "./crypto.js";
 
@@ -175,8 +176,8 @@ const readBodyText = (maxBytes = DEFAULT_MAX_RESPONSE_BYTES) =>
   );
 
 const isTextType = or(
-  callProp("includes", "application/pem-certificate-chain"),
-  callProp("includes", "text/")
+  includes("application/pem-certificate-chain"),
+  includes("text/")
 );
 
 const parseBody = switchCase(

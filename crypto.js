@@ -43,6 +43,7 @@ import {
   startsWith,
   toLowerCase,
   trim,
+  includes,
 } from "riocuru";
 
 const TOKEN_RE = /^[A-Za-z0-9_-]+$/;
@@ -424,7 +425,7 @@ const toAsciiDomain = switchCase(
   pipe(
     slice(2),
     assertCond({
-      predicate: and(not(isEmpty), not(callProp("includes", "*"))),
+      predicate: and(not(isEmpty), not(includes("*"))),
       message: "Invalid wildcard domain.",
     }),
     domainToASCII,
@@ -529,15 +530,15 @@ export const pemToLeafDerBase64Url = pipe(
   assertCond({
     predicate: and(
       isString,
-      callProp("includes", "-----BEGIN CERTIFICATE-----"),
-      callProp("includes", "-----END CERTIFICATE-----")
+      includes("-----BEGIN CERTIFICATE-----"),
+      includes("-----END CERTIFICATE-----")
     ),
     message: "Invalid PEM certificate.",
   }),
   split("-----BEGIN CERTIFICATE-----"),
   get(1),
   assertCond({
-    predicate: and(isString, callProp("includes", "-----END CERTIFICATE-----")),
+    predicate: and(isString, includes("-----END CERTIFICATE-----")),
     message: "Invalid PEM certificate.",
   }),
   split("-----END CERTIFICATE-----"),

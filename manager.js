@@ -21,6 +21,7 @@ import {
   reject,
   slice,
   startsWith,
+  includes,
 } from "riocuru";
 import { createAcmeClient, LETS_ENCRYPT_STAGING } from "./client.js";
 import { end, writeHead } from "./http.js";
@@ -42,7 +43,7 @@ const joinIn = (name) => (dir) => join(dir, name);
 const waitFor = (event) => (emitter) => once(emitter, event);
 const getChallenge = (challenges) => (token) => challenges.get(token);
 
-const toContactUri = unless(callProp("includes", ":"), prepend("mailto:"));
+const toContactUri = unless(includes(":"), prepend("mailto:"));
 
 const validateList = (name) =>
   switchCase(and(Array.isArray, not(isEmpty)), identity, () =>

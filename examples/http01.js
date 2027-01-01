@@ -20,6 +20,7 @@ import {
   when,
   split,
   trim,
+  includes,
 } from "riocuru";
 import {
   createAcmeClient,
@@ -42,7 +43,7 @@ const parseList = pipe(
   filter(Boolean)
 );
 
-const toContactUri = unless(callProp("includes", ":"), prepend("mailto:"));
+const toContactUri = unless(includes(":"), prepend("mailto:"));
 
 const requireList = (name) =>
   tap(when(isEmpty, () => assert(false, new Error(`${name} is required.`))));

@@ -3,7 +3,6 @@ import {
   all,
   and,
   assign,
-  callProp,
   eq,
   find,
   get,
@@ -27,6 +26,7 @@ import {
   when,
   reject,
   trim,
+  includes,
 } from "riocuru";
 import {
   createCsr,
@@ -64,8 +64,8 @@ const isValidRevocationReason = or(
 );
 const isPemCertificate = and(
   isString,
-  callProp("includes", "-----BEGIN CERTIFICATE-----"),
-  callProp("includes", "-----END CERTIFICATE-----")
+  includes("-----BEGIN CERTIFICATE-----"),
+  includes("-----END CERTIFICATE-----")
 );
 
 

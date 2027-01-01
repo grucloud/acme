@@ -29,6 +29,7 @@ import {
   when,
   isEmpty,
   objOf,
+  includes,
 } from "riocuru";
 import { manageCertificate, startChallengeHttpServer } from "../index.js";
 import { end } from "../http.js";
@@ -608,7 +609,7 @@ test("manageCertificate issues, serves HTTP-01 challenges, reuses, renews, and s
             () => managed.stop(),
             pipe(
               () => errors,
-              some(callProp("includes", "ACME renewal failed:")),
+              some(includes("ACME renewal failed:")),
               assert.ok
             )
           )
